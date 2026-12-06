@@ -834,41 +834,94 @@ class Session:
 
 
 class DetachedSession:
-    """A session that runs asynchronously — process can exit after submit()."""
+    """A session whose workers keep running after the calling process exits.
 
-    def __init__(self, session_id: str, cfg: Config) -> None:
+    Create one with adder.session(...) and start it with submit(items, fn),
+    or reattach to a submitted one with adder.attach(session_id).
+    """
+
+    def __init__(self, session_id: str = "", cfg: Config | None = None, **options: Any) -> None:
+        """options are the job's options for submit(): workers, cpu, memory,
+        backend, spot, arch, max_cost, cost_alert. Unset ones come from the
+        config file. timeout, if given, is collect()'s default timeout."""
         self._session_id = session_id
-        self._cfg = cfg
+        self._cfg = cfg if cfg is not None else load_config()
+        self._timeout: int | None = options.pop("timeout", None)
+        self._options = options
 
     @property
     def session_id(self) -> str:
         return self._session_id
 
-    def status(self) -> SessionStatus:
-        """Read current status from S3 manifest."""
-        s3 = _boto3_client("s3", self._cfg.region)
+    def submit(self, items: list, fn: Callable) -> str:
+        """Launch workers for fn over items and return the session ID.
+
+        Runs steps 1-5 of the lifecycle (image, quota, manifest, tasks,
+        launch), as map() does, then returns. The calling process can exit.
+        """
+        if self._session_id:
+            raise RuntimeError(f"session {self._session_id} has already been submitted")
+        self._session_id = submit_detached(items, fn, self._cfg, **self._options)
+        return self._session_id
+
+    def _require_submitted(self) -> None:
+        if not self._session_id:
+            raise RuntimeError("this session hasn't been submitted; call submit(items, fn) first")
+
+    def _read_manifest(self, s3: Any) -> dict:
         resp = s3.get_object(Bucket=self._cfg.s3_bucket, Key=_manifest_key(self._session_id))
-        data = json.loads(resp["Body"].read())
+        return json.loads(resp["Body"].read())
+
+    def status(self) -> SessionStatus:
+        """Current status: the manifest, with task counts from the status objects.
+
+        Once collect() has marked the session complete, the counts are the
+        ones recorded in the manifest (cleanup() deletes the status objects).
+        """
+        self._require_submitted()
+        s3 = _boto3_client("s3", self._cfg.region)
+        data = self._read_manifest(s3)
+        total = data.get("chunk_count", data.get("tasks_total", 0))
+        state = data.get("status", "running")
+
+        if state in ("initializing", "running"):
+            watcher = _TaskWatcher(s3, None, self._cfg, self._session_id, total)
+            watcher._refresh(0, total)  # status objects only; no ECS call
+            done, failed = watcher.counts()
+            active = total - done - failed
+            elapsed = _seconds_since(data.get("created_at"))
+        else:
+            done = data.get("tasks_complete", 0)
+            failed = data.get("tasks_failed", 0)
+            active = 0
+            elapsed = data.get("elapsed_seconds", 0.0)
+
         return SessionStatus(
             session_id=data["session_id"],
-            status=data["status"],
-            tasks_total=data.get("tasks_total", 0),
-            tasks_complete=data.get("tasks_complete", 0),
-            tasks_failed=data.get("tasks_failed", 0),
-            workers_active=data.get("workers_active", 0),
-            elapsed_seconds=data.get("elapsed_seconds", 0.0),
+            status=state,
+            tasks_total=total,
+            tasks_complete=done,
+            tasks_failed=failed,
+            workers_active=active,
+            elapsed_seconds=elapsed,
             cost_actual=data.get("cost_actual", 0.0),
             cost_estimate=data.get("cost_estimate_per_hour", 0.0),
         )
 
-    def collect(self, timeout: int | None = None, tolerant: bool = False) -> list | tuple[list, list]:
-        """Block until all tasks complete, then return results in order."""
+    def collect(
+        self, timeout: int | None = None, tolerant: bool = False
+    ) -> list | tuple[list, list]:
+        """Block until all tasks complete, then return results in order.
+
+        Marks the manifest complete. The session's objects stay in S3 until
+        cleanup(). timeout defaults to the session's timeout option.
+        """
+        self._require_submitted()
+        if timeout is None:
+            timeout = self._timeout
         cfg = self._cfg
         s3 = _boto3_client("s3", cfg.region)
-
-        # Read manifest to get chunk count
-        resp = s3.get_object(Bucket=cfg.s3_bucket, Key=_manifest_key(self._session_id))
-        manifest = json.loads(resp["Body"].read())
+        manifest = self._read_manifest(s3)
         chunk_count = manifest["chunk_count"]
 
         deadline = time.monotonic() + timeout if timeout is not None else None
@@ -901,6 +954,28 @@ class DetachedSession:
                 time.sleep(_POLL_INTERVAL)
 
         results, errors = _download_results(s3, cfg.s3_bucket, self._session_id, chunk_count)
+
+        if manifest.get("status") != "complete":
+            done, failed = watcher.counts()
+            elapsed = _seconds_since(manifest.get("created_at"))
+            cost = cost_mod.estimate_cost(
+                manifest.get("cpu", 0),
+                manifest.get("memory_gb", 0),
+                manifest.get("workers_actual", 0),
+                elapsed / 3600,
+            )
+            _update_manifest(
+                s3,
+                cfg.s3_bucket,
+                manifest,
+                status="complete",
+                tasks_complete=done,
+                tasks_failed=failed,
+                workers_active=0,
+                elapsed_seconds=elapsed,
+                cost_actual=cost,
+            )
+
         if tolerant:
             return results, errors
         if any(e is not None for e in errors):
@@ -908,7 +983,8 @@ class DetachedSession:
         return results
 
     def cleanup(self) -> None:
-        """Delete all S3 objects for this session."""
+        """Delete all S3 objects for this session and deregister its task definition."""
+        self._require_submitted()
         cfg = self._cfg
         s3 = _boto3_client("s3", cfg.region)
         prefix = f"sessions/{self._session_id}/"
@@ -917,6 +993,27 @@ class DetachedSession:
             objects = [{"Key": obj["Key"]} for obj in page.get("Contents", [])]
             if objects:
                 s3.delete_objects(Bucket=cfg.s3_bucket, Delete={"Objects": objects})
+
+        ecs = _boto3_client("ecs", cfg.region)
+        try:
+            resp = ecs.list_task_definitions(
+                familyPrefix=f"burst-{self._session_id}", status="ACTIVE"
+            )
+            arns = resp.get("taskDefinitionArns", [])
+        except Exception:
+            arns = []
+        for arn in arns:
+            _deregister_task_definition(ecs, arn)
+
+
+def _seconds_since(iso_timestamp: str | None) -> float:
+    if not iso_timestamp:
+        return 0.0
+    try:
+        then = datetime.fromisoformat(iso_timestamp.replace("Z", "+00:00"))
+    except ValueError:
+        return 0.0
+    return max(0.0, (datetime.now(timezone.utc) - then).total_seconds())
 
 
 def _check_run_task(resp: dict, task_id: str) -> None:

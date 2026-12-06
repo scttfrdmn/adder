@@ -24,6 +24,8 @@ Or as a joblib backend for scikit-learn::
 
 from __future__ import annotations
 
+from typing import Any
+
 from ._version import __version__
 
 from .map import map, map_tolerant
@@ -46,34 +48,53 @@ joblib.register_parallel_backend("adder", AdderBackend)
 
 
 def session(
-    workers: int = 10,
-    cpu: int = 2,
-    memory: str = "4GB",
-    backend: str = "fargate",
-    spot: bool = False,
+    workers: int | None = None,
+    cpu: int | None = None,
+    memory: str | None = None,
+    backend: str | None = None,
+    spot: bool | None = None,
     region: str | None = None,
-    detached: bool = False,
+    detached: bool = True,
+    arch: str = "amd64",
+    max_cost: float | None = None,
+    cost_alert: float | None = None,
+    timeout: int | None = None,
 ) -> DetachedSession:
-    """Create a DetachedSession.
+    """Create a DetachedSession with these options; start it with submit().
 
-    Returns a DetachedSession that can outlive the calling process.
+    The workers keep running after the calling process exits. Options left
+    as None come from ~/.burst/config.json, as for map(). ``timeout`` is
+    collect()'s default timeout in seconds. ``detached`` is accepted for
+    compatibility; every session made here is detached.
 
     Usage::
 
-        session = adder.session(workers=50, detached=True)
+        session = adder.session(workers=50)
         session_id = session.submit(items, fn)
         # Process can exit — job continues in AWS
 
         # Later, reattach:
         session = adder.attach(session_id)
         results = session.collect()
+        session.cleanup()
     """
     from .config import load as load_config
 
     cfg = load_config()
     if region:
         cfg.region = region
-    return DetachedSession(session_id="", cfg=cfg)
+    options: dict[str, Any] = {
+        "workers": workers,
+        "cpu": cpu,
+        "memory": memory,
+        "backend": backend,
+        "spot": spot,
+        "arch": arch,
+        "max_cost": max_cost,
+        "cost_alert": cost_alert,
+        "timeout": timeout,
+    }
+    return DetachedSession(cfg=cfg, **{k: v for k, v in options.items() if v is not None})
 
 
 def attach(session_id: str) -> DetachedSession:

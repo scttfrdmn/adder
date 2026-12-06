@@ -106,17 +106,25 @@ For long-running jobs where you want the process to be able to exit:
 import adder
 
 # Start a detached session
-session = adder.session(workers=100, detached=True)
+session = adder.session(workers=100)
 session_id = session.submit(items, fn)
 # Process can exit — workers continue running
 
 # Later (or in a different process):
 session = adder.attach(session_id)
 status = session.status()
-print(f"{status.tasks_complete}/{status.tasks_total} complete")
+print(f"{status.tasks_complete}/{status.tasks_total} tasks complete")
 results = session.collect()  # Blocks until done
 session.cleanup()
 ```
+
+`adder.session()` takes the same options as `map()` (`workers`, `cpu`, `memory`,
+`backend`, `spot`, `region`, `arch`, `max_cost`, `cost_alert`; unset ones come from
+`~/.burst/config.json`) plus `timeout`, the default for `collect()`. `submit()` builds
+or reuses the image, writes the tasks, launches the workers and returns. `status()`
+counts the tasks whose workers have written `done` or `failed`; a task is one chunk of
+the input, one per worker. `collect()` marks the session complete and `cleanup()`
+deletes its S3 objects and deregisters its task definition.
 
 ### Pool
 

@@ -58,6 +58,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   written. It crashed with `ZeroDivisionError` (#33).
 - `map([])`, `CloudExecutor.map()` and `Pool.map()` on empty input return `[]` without
   reading the config or calling AWS (#37).
+- Detached sessions work as documented: `adder.session(...)` keeps its options
+  (unset ones come from the config file; `timeout` is `collect()`'s default) and
+  `DetachedSession.submit(items, fn)` starts the session through the same code as
+  `map()` and returns its ID. `adder.session()` ignored every option but `region`,
+  and `submit()` didn't exist. While the session runs, `status()` counts the `done`
+  and `failed` status objects, as aji does; the manifest's counts never changed.
+  `collect()` marks the manifest complete, `cleanup()` also deregisters the task
+  definition, and using a session before `submit()` raises a clear error (#29).
 - The version is 0.2.0, matching the v0.2.0 tag and release: `pyproject.toml`,
   `adder.__version__` (`adder version`) and the manifests' `library_version` said
   0.1.0. The manifests now use `adder.__version__` (#38).
