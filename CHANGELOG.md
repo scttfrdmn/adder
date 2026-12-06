@@ -66,6 +66,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `failed` status objects, as aji does; the manifest's counts never changed.
   `collect()` marks the manifest complete, `cleanup()` also deregisters the task
   definition, and using a session before `submit()` raises a clear error (#29).
+- The console output matches the contract's cost reporting format: `✓ Submitted` and
+  `✓ Completed` use U+2713 (they printed ✅), a `⏳ Progress: {done}/{total} tasks
+  ({elapsed} elapsed)` line is printed each time the count of finished tasks changes
+  instead of a progress bar, a blank line precedes `✓ Completed`, and durations are
+  formatted as aji does (`15.3s`, `2m 4.5s`). The lines are plain text on stderr, so
+  long warnings are no longer wrapped to the terminal width (#35).
 - The version is 0.2.0, matching the v0.2.0 tag and release: `pyproject.toml`,
   `adder.__version__` (`adder version`) and the manifests' `library_version` said
   0.1.0. The manifests now use `adder.__version__` (#38).

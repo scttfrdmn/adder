@@ -12,7 +12,6 @@ from typing import Any, Callable, TypeVar
 
 import boto3
 from botocore.config import Config as BotocoreConfig
-from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
 
 from . import cost as cost_mod
 from ._version import __version__
@@ -71,6 +70,22 @@ _LIVENESS_INTERVAL = 15.0
 
 def _is_terminal(status: str) -> bool:
     return status in ("done", "failed")
+
+
+class _ProgressPrinter:
+    """Prints the contract's Progress line whenever the finished count changes."""
+
+    def __init__(self, total: int, start_time: float) -> None:
+        self._total = total
+        self._start_time = start_time
+        self._last = -1
+
+    def update(self, done: int, failed: int) -> None:
+        finished = done + failed
+        if finished != self._last:
+            self._last = finished
+            elapsed = time.monotonic() - self._start_time
+            cost_mod.print_progress(finished, self._total, elapsed)
 
 
 class _TaskWatcher:
@@ -498,6 +513,7 @@ class Session:
             Body=json.dumps(manifest).encode(),
         )
 
+        cost_mod.print_submitting()
         start_time = time.monotonic()
         try:
             for i, chunk in enumerate(chunks):
@@ -542,7 +558,7 @@ class Session:
         )
 
         elapsed = time.monotonic() - launch.start_time
-        cost_mod.print_completed(f"{elapsed:.1f}s")
+        cost_mod.print_completed(elapsed)
         actual_cost = cost_mod.estimate_cost(
             self._cpu, self._memory_gb, launch.workers, elapsed / 3600
         )
@@ -749,34 +765,24 @@ class Session:
         cfg = self._cfg
         deadline = start_time + self._timeout if self._timeout is not None else None
 
-        with Progress(
-            SpinnerColumn(),
-            TextColumn("[progress.description]{task.description}"),
-            BarColumn(),
-            TextColumn("{task.completed}/{task.total}"),
-            TimeElapsedColumn(),
-        ) as progress:
-            task = progress.add_task("Collecting results", total=chunk_count)
-            ecs = _boto3_client("ecs", cfg.region)
-            watcher = _TaskWatcher(s3, ecs, cfg, session_id, chunk_count)
+        ecs = _boto3_client("ecs", cfg.region)
+        watcher = _TaskWatcher(s3, ecs, cfg, session_id, chunk_count)
+        progress = _ProgressPrinter(chunk_count, start_time)
 
-            while True:
-                if deadline and time.monotonic() > deadline:
-                    status = self._get_status(s3, session_id, chunk_count, start_time)
-                    raise BurstTimeoutError(
-                        session_id=session_id,
-                        timeout_seconds=self._timeout,  # type: ignore[arg-type]
-                        status=status,
-                    )
+        while True:
+            if deadline and time.monotonic() > deadline:
+                status = self._get_status(s3, session_id, chunk_count, start_time)
+                raise BurstTimeoutError(
+                    session_id=session_id,
+                    timeout_seconds=self._timeout,  # type: ignore[arg-type]
+                    status=status,
+                )
 
-                watcher.poll()
-                done_count, failed_count = watcher.counts()
-                progress.update(task, completed=done_count + failed_count)
-
-                if watcher.all_terminal():
-                    break
-
-                time.sleep(_POLL_INTERVAL)
+            watcher.poll()
+            progress.update(*watcher.counts())
+            if watcher.all_terminal():
+                break
+            time.sleep(_POLL_INTERVAL)
 
         results, errors = _download_results(s3, cfg.s3_bucket, session_id, chunk_count, chunk_sizes)
         if tolerant:
@@ -924,34 +930,26 @@ class DetachedSession:
         manifest = self._read_manifest(s3)
         chunk_count = manifest["chunk_count"]
 
-        deadline = time.monotonic() + timeout if timeout is not None else None
+        began = time.monotonic()
+        deadline = began + timeout if timeout is not None else None
+        ecs = _boto3_client("ecs", cfg.region)
+        watcher = _TaskWatcher(s3, ecs, cfg, self._session_id, chunk_count)
+        progress = _ProgressPrinter(chunk_count, began)
 
-        with Progress(
-            SpinnerColumn(),
-            TextColumn("[progress.description]{task.description}"),
-            BarColumn(),
-            TextColumn("{task.completed}/{task.total}"),
-            TimeElapsedColumn(),
-        ) as progress:
-            ptask = progress.add_task("Collecting results", total=chunk_count)
-            ecs = _boto3_client("ecs", cfg.region)
-            watcher = _TaskWatcher(s3, ecs, cfg, self._session_id, chunk_count)
+        while True:
+            if deadline and time.monotonic() > deadline:
+                st = self.status()
+                raise BurstTimeoutError(
+                    session_id=self._session_id,
+                    timeout_seconds=timeout,  # type: ignore[arg-type]
+                    status=st,
+                )
 
-            while True:
-                if deadline and time.monotonic() > deadline:
-                    st = self.status()
-                    raise BurstTimeoutError(
-                        session_id=self._session_id,
-                        timeout_seconds=timeout,  # type: ignore[arg-type]
-                        status=st,
-                    )
-
-                watcher.poll()
-                done, failed = watcher.counts()
-                progress.update(ptask, completed=done + failed)
-                if watcher.all_terminal():
-                    break
-                time.sleep(_POLL_INTERVAL)
+            watcher.poll()
+            progress.update(*watcher.counts())
+            if watcher.all_terminal():
+                break
+            time.sleep(_POLL_INTERVAL)
 
         results, errors = _download_results(s3, cfg.s3_bucket, self._session_id, chunk_count)
 

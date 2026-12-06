@@ -157,7 +157,8 @@ except BurstCostLimitError as e:
 
 ## Cost
 
-adder prints estimated and actual cost for every run:
+adder prints estimated and actual cost for every run, to stderr, in the format every
+burst library uses. A Progress line is printed each time another task finishes:
 
 ```
 🚀 Starting burst cluster with 50 workers
@@ -166,7 +167,9 @@ adder prints estimated and actual cost for every run:
 📦 Created 50 chunks (avg 20 items per chunk)
 🚀 Submitting tasks...
 ✓ Submitted 50 tasks
+⏳ Progress: 0/50 tasks (2.0s elapsed)
 ⏳ Progress: 35/50 tasks (12.3s elapsed)
+⏳ Progress: 50/50 tasks (18.4s elapsed)
 
 ✓ Completed in 18.4s
 💰 Actual cost: $0.14
