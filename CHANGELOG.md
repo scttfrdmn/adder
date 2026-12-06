@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Worker images install each package from where it was installed, using its PEP 610
+  `direct_url.json`: a git URL at the installed commit, a copy of a local directory
+  or of a wheel/sdist file, or the same version from PyPI. Before, every package was
+  pinned as `name==version` from PyPI, so a git or local install of adder (whose
+  `adder==0.1.0` resolves to PyPI's unrelated package) couldn't build an image (#22).
+- `arch` reaches the image build: adder passes `--arch` to `burst-core image build`
+  (needs burst-core 0.4.2 or later), and the image tag covers the architecture and
+  the Python version, so amd64 and arm64 images no longer share a tag. `Pool` takes
+  `arch` (#26).
+- A failed `burst-core image build` raises `BurstSetupError`, and burst-core's build
+  output is shown instead of captured.
+
 ## [0.1.0] - 2026-03-27
 
 ### Added

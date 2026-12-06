@@ -122,7 +122,7 @@ class CloudExecutor(concurrent.futures.Executor):
         cfg = self._get_cfg()
         cfg.validate()
 
-        image_uri = ensure_image(cfg)
+        image_uri = ensure_image(cfg, self._arch)
 
         sess = Session(
             cfg=cfg,

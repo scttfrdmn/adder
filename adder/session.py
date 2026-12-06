@@ -631,7 +631,8 @@ def submit_detached(items: list, fn: Callable, cfg: Config, **kwargs: Any) -> st
     backend = kwargs.get("backend", cfg.backend)
     spot = kwargs.get("spot", cfg.spot)
 
-    image_uri = ensure_image(cfg)
+    arch = kwargs.get("arch", "amd64")
+    image_uri = ensure_image(cfg, arch)
     items = list(items)
     chunks = _chunk_items(items, workers)
     session_id = generate_session_id()
@@ -676,7 +677,6 @@ def submit_detached(items: list, fn: Callable, cfg: Config, **kwargs: Any) -> st
         )
 
     # Launch workers (reuse Session helper)
-    arch = kwargs.get("arch", "amd64")
     sess = Session(cfg, workers, cpu, memory_gb, backend, spot, None, None, None, arch=arch)
     sess._launch_workers(ecs, s3, session_id, image_uri, len(chunks))
 

@@ -1,6 +1,8 @@
 """Unit tests for adder/env.py."""
 
 import hashlib
+import re
+import sys
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -21,26 +23,36 @@ def test_capture_environment_hash_is_sha256():
     assert env_hash == expected
 
 
-def test_capture_environment_sorted():
+def _requirement_lines(requirements: str) -> list[str]:
+    return [line for line in requirements.splitlines() if not line.startswith("#")]
+
+
+def test_capture_environment_header():
+    """The first line names the Python version and platform."""
     requirements, _ = capture_environment()
-    if not requirements:
+    v = sys.version_info
+    assert requirements.splitlines()[0] == f"# python {v.major}.{v.minor} linux/amd64"
+
+
+def test_capture_environment_sorted():
+    lines = _requirement_lines(capture_environment()[0])
+    if not lines:
         pytest.skip("No packages installed")
-    lines = requirements.split("\n")
     assert lines == sorted(lines)
 
 
 def test_capture_environment_format():
-    """Each line should be 'package==version'."""
-    requirements, _ = capture_environment()
-    if not requirements:
+    """Each line is 'package==version' or a PEP 508 direct reference 'package @ url'."""
+    lines = _requirement_lines(capture_environment()[0])
+    if not lines:
         pytest.skip("No packages installed")
-    for line in requirements.split("\n"):
-        assert "==" in line, f"Expected 'pkg==ver' format, got: {line!r}"
+    for line in lines:
+        assert "==" in line or " @ " in line, f"Unexpected requirement: {line!r}"
 
 
 def test_capture_environment_excludes_pip():
     requirements, _ = capture_environment()
-    lines = [line.split("==")[0].lower() for line in requirements.split("\n") if line]
+    lines = [re.split(r"==| @ ", line)[0].lower() for line in _requirement_lines(requirements)]
     for excluded in ("pip", "setuptools", "wheel"):
         assert excluded not in lines, f"{excluded!r} should be excluded"
 
