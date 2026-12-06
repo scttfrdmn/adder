@@ -24,7 +24,7 @@ Or as a joblib backend for scikit-learn::
 
 from __future__ import annotations
 
-__version__ = "0.1.0"
+from ._version import __version__
 
 from .map import map, map_tolerant
 from .executor import CloudExecutor
