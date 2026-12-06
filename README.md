@@ -119,9 +119,10 @@ from adder import BurstPartialError, BurstCostLimitError
 try:
     results = adder.map(items, fn, workers=50, max_cost=5.00)
 except BurstPartialError as e:
-    print(f"{e.failed_count} tasks failed")
-    # e.results contains None where tasks failed, results where they succeeded
-    # e.errors contains the error messages
+    print(f"{e.failed_count} of {len(items)} items failed")
+    # e.results and e.errors have one entry per item, in input order:
+    # e.results[i] is None where item i failed, e.errors[i] is None where it succeeded.
+    # A worker that fails fails its whole chunk, so each item in that chunk gets its error.
 except BurstCostLimitError as e:
     print(f"Cost limit ${e.limit:.2f} exceeded")
 ```

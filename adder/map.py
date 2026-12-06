@@ -232,7 +232,14 @@ def map_tolerant(
     sess._launch_workers(ecs, s3, session_id, image_uri, chunk_count)
     cost_mod.print_submitted(chunk_count)
 
-    results, errors = sess._collect(s3, session_id, chunk_count, start_time, tolerant=True)
+    results, errors = sess._collect(
+        s3,
+        session_id,
+        chunk_count,
+        start_time,
+        tolerant=True,
+        chunk_sizes=[len(c) for c in chunks],
+    )
 
     elapsed = time.monotonic() - start_time
     cost_mod.print_completed(f"{elapsed:.1f}s")

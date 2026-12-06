@@ -8,16 +8,19 @@ class BurstError(Exception):
 
 
 class BurstPartialError(BurstError):
-    """Raised when some tasks fail and some succeed."""
+    """Raised when some items fail.
+
+    ``results`` and ``errors`` have one entry per input item, in input order:
+    ``results[i]`` is None where item i failed, and ``errors[i]`` is None
+    where it succeeded.
+    """
 
     def __init__(self, results: list, errors: list) -> None:
         self.results = results
         self.errors = errors
         self.failed_count = sum(1 for e in errors if e is not None)
-        self.success_count = sum(1 for r in results if r is not None)
-        super().__init__(
-            f"{self.failed_count} of {self.failed_count + self.success_count} tasks failed"
-        )
+        self.success_count = len(errors) - self.failed_count
+        super().__init__(f"{self.failed_count} of {len(errors)} items failed")
 
 
 class BurstQuotaError(BurstError):
