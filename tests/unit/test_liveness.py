@@ -15,6 +15,7 @@ from moto import mock_aws
 
 from adder.config import Config
 from adder.errors import BurstSetupError
+from adder.serialize import serialize_task
 from adder.session import Session, _task_key, _TaskWatcher
 
 # adder.session the module (the adder package exports a session() function)
@@ -183,6 +184,8 @@ def test_collect_fails_the_chunk_of_a_dead_worker(s3, monkeypatch):
     """On main this waits for the 5 s timeout; now the dead worker's chunk fails."""
     monkeypatch.setattr(session_mod, "_POLL_INTERVAL", 0.01)
     monkeypatch.setattr(session_mod, "_LIVENESS_INTERVAL", 0.0)
+    for i in range(2):
+        _put(s3, i, "task", serialize_task(abs, [i]))
     _put(s3, 0, "result", cloudpickle.dumps([10]))
     _put(s3, 0, "status", b"done")
     ecs = FakeECS(
