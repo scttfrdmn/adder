@@ -23,6 +23,7 @@ T = TypeVar("T")
 U = TypeVar("U")
 
 _POLL_INTERVAL = 2.0  # seconds between S3 status polls
+_WORKER_LOG_GROUP = "/burst/workers"  # CloudWatch Logs group created by burst-core setup
 
 
 @dataclass
@@ -266,12 +267,15 @@ class Session:
                         {"name": "BURST_REGION", "value": cfg.region},
                         {"name": "BURST_LANG", "value": "python"},
                     ],
+                    # burst-core setup creates /burst/workers; the execution
+                    # role may recreate it (awslogs-create-group) if deleted.
                     "logConfiguration": {
                         "logDriver": "awslogs",
                         "options": {
-                            "awslogs-group": "/ecs/burst",
+                            "awslogs-group": _WORKER_LOG_GROUP,
                             "awslogs-region": cfg.region,
                             "awslogs-stream-prefix": "burst",
+                            "awslogs-create-group": "true",
                         },
                     },
                 }
