@@ -272,6 +272,7 @@ def test_session_run_timeout():
     s3.create_bucket(Bucket=cfg.s3_bucket)
 
     items = [1, 2, 3]
+
     def fn(x):
         return x
 

@@ -18,7 +18,6 @@ from adder.serialize import serialize_task
 from adder.session import (
     DetachedSession,
     Session,
-    _chunk_items,
     _task_key,
 )
 
@@ -70,6 +69,7 @@ def test_collect_tolerant_all_success():
         timeout=None,
     )
     import time
+
     result = sess._collect(s3, session_id, 2, time.monotonic(), tolerant=True)
 
     assert isinstance(result, tuple)
@@ -121,6 +121,7 @@ def test_collect_tolerant_partial_failure():
         timeout=None,
     )
     import time
+
     result = sess._collect(s3, session_id, 2, time.monotonic(), tolerant=True, chunk_sizes=[2, 2])
 
     assert isinstance(result, tuple)
@@ -171,8 +172,11 @@ def test_collect_tolerant_does_not_raise_burst_partial_error():
         timeout=None,
     )
     import time
+
     # Must not raise
-    result = sess._collect(s3, session_id, 3, time.monotonic(), tolerant=True, chunk_sizes=[1, 1, 1])
+    result = sess._collect(
+        s3, session_id, 3, time.monotonic(), tolerant=True, chunk_sizes=[1, 1, 1]
+    )
     results, errors = result
     assert all(r is None for r in results)
     assert all(e is not None for e in errors)
@@ -219,6 +223,7 @@ def test_collect_non_tolerant_still_raises():
         timeout=None,
     )
     import time
+
     with pytest.raises(BurstPartialError):
         sess._collect(s3, session_id, 2, time.monotonic(), tolerant=False, chunk_sizes=[1, 1])
 
@@ -307,8 +312,6 @@ def test_session_run_tolerant_via_collect():
     s3 = boto3.client("s3", region_name="us-east-1")
     s3.create_bucket(Bucket=cfg.s3_bucket)
 
-    items = [0, 1, 2, 3]
-
     session = Session(
         cfg,
         workers=2,
@@ -350,6 +353,7 @@ def test_session_run_tolerant_via_collect():
         # We can't call session.run() here (it doesn't expose tolerant),
         # but we validate the _collect path in isolation via fake S3 state.
         import time
+
         session_id = "py-20260315-tolrun01"
         fake_launch(None, s3, session_id, None, 2)
         start = time.monotonic()
@@ -371,6 +375,7 @@ def test_session_run_tolerant_via_collect():
 def test_map_tolerant_empty_items(tmp_path, monkeypatch):
     """map_tolerant with empty items returns ([], []) without AWS calls."""
     import dataclasses
+
     cfg = _make_cfg()
     config_file = tmp_path / "config.json"
     config_file.write_text(json.dumps(dataclasses.asdict(cfg)))

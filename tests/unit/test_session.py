@@ -116,6 +116,7 @@ def test_session_run_basic():
     )
 
     items = [1, 2, 3, 4, 5]
+
     def fn(x):
         return x * 2
 
@@ -151,6 +152,7 @@ def test_session_run_out_of_order_results():
     s3.create_bucket(Bucket=cfg.s3_bucket)
 
     items = list(range(6))
+
     def fn(x):
         return x * 10
 
@@ -196,6 +198,7 @@ def test_session_run_partial_failure():
     s3.create_bucket(Bucket=cfg.s3_bucket)
 
     items = [1, 2, 3, 4]
+
     def fn(x):
         return x
 

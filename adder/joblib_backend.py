@@ -50,9 +50,7 @@ class AdderBackend(ParallelBackendBase):
         self._region = region
         self._executor: Any = None
 
-    def configure(
-        self, n_jobs: int = 1, parallel: Any = None, **backend_args: Any
-    ) -> int:
+    def configure(self, n_jobs: int = 1, parallel: Any = None, **backend_args: Any) -> int:
         """Configure the backend. Called by joblib before dispatching work."""
         self.parallel = parallel
         self._executor = self._make_executor()

@@ -100,11 +100,13 @@ class CloudExecutor(concurrent.futures.Executor):
             raise RuntimeError("CloudExecutor has been shut down")
 
         # Zip multiple iterables into tuples if needed
+        items: list[Any]
         if len(iterables) == 1:
             items = list(iterables[0])
             actual_fn = fn
         else:
             items = list(zip(*iterables))
+
             def actual_fn(args):
                 return fn(*args)  # type: ignore[assignment]
 

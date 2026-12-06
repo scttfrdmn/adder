@@ -92,6 +92,7 @@ def substrate_config(tmp_path, monkeypatch, reset_substrate):
     """Write a config.json for the current target (substrate or real AWS)."""
     if _using_real_aws():
         from adder.config import load
+
         cfg = load()
         return {
             "region": cfg.region,
