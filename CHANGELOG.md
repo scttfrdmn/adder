@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Docs pages for https://burst-core.dev/adder/ (mkdocs.yml, docs/)
+
 ## [0.1.0] - 2026-03-27
 
 ### Added
