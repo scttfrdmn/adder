@@ -136,7 +136,7 @@ def map_tolerant(
         cfg.region = region
 
     cfg.validate()
-    image_uri = ensure_image(cfg)
+    image_uri = ensure_image(cfg, arch)
 
     sess = Session(
         cfg=cfg,

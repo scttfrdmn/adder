@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 
 
 from adder.config import Config
-from adder.env import _python_version, _render_dockerfile, ensure_image
+from adder.env import EnvironmentSnapshot, _python_version, _render_dockerfile, ensure_image
 
 
 def test_python_version_format():
@@ -16,7 +16,7 @@ def test_python_version_format():
 
 
 def test_render_dockerfile_contains_python_version():
-    content = _render_dockerfile("boto3==1.34.0")
+    content = _render_dockerfile()
     v = _python_version()
     assert v in content
     assert "FROM python:" in content
@@ -41,7 +41,10 @@ def test_ensure_image_uses_existing_ecr_image():
 
     with (
         patch("boto3.client", return_value=mock_ecr),
-        patch("adder.env.capture_environment", return_value=("boto3==1.34", "deadbeef")),
+        patch(
+            "adder.env.snapshot_environment",
+            return_value=EnvironmentSnapshot("boto3==1.34\n", "deadbeef"),
+        ),
     ):
         uri = ensure_image(cfg)
 
@@ -70,10 +73,15 @@ def test_ensure_image_builds_when_not_found():
 
     with (
         patch("boto3.client", return_value=mock_ecr),
-        patch("adder.env.capture_environment", return_value=("boto3==1.34", "newHash")),
+        patch(
+            "adder.env.snapshot_environment",
+            return_value=EnvironmentSnapshot("boto3==1.34\n", "newhash"),
+        ),
         patch("adder.env.build_image", return_value=expected_uri) as mock_build,
     ):
         uri = ensure_image(cfg)
 
     assert uri == expected_uri
     mock_build.assert_called_once()
+    env_hash, _dockerfile, arch = mock_build.call_args[0]
+    assert (env_hash, arch) == ("newhash", "amd64")

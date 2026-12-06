@@ -143,11 +143,28 @@ adder prints estimated and actual cost for every run:
 💰 Actual cost: $0.14
 ```
 
+## Worker image
+
+The first run in an environment builds a worker image with `burst-core image build`
+and pushes it to ECR; later runs reuse it. The image has your Python version and
+every installed package, each installed from where you installed it:
+
+- from PyPI (or another index): the same version, from PyPI
+- from git (`pip install git+https://...`): the same commit; the image gets `git`
+- from a local directory (`pip install -e .` or `pip install ./path`): a copy of
+  the directory, without `.git`, virtualenvs, caches, `build/` and `dist/`
+- from a wheel or sdist file: a copy of that file
+
+The image tag is a hash of the Python version, architecture (`arch`), the package
+list and the content of any copied directory or file, so changing any of them
+builds a new image. A source the image build can't reach (a deleted directory, an
+`ssh://` or `file://` git URL) is installed from PyPI instead, with a warning.
+
 ## Requirements
 
 - Python 3.10+
 - AWS credentials configured (`aws configure`)
-- `burst-core` in PATH
+- `burst-core` 0.4.2 or later in PATH
 - Docker (for the first run — builds your environment image)
 
 ## License

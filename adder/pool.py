@@ -27,6 +27,7 @@ class Pool:
         backend: Literal["fargate", "ec2"] = "fargate",
         spot: bool = False,
         region: str | None = None,
+        arch: str = "amd64",
     ) -> None:
         self._workers = workers
         self._cpu = cpu
@@ -34,6 +35,7 @@ class Pool:
         self._backend = backend
         self._spot = spot
         self._region = region
+        self._arch = arch
         self._image_uri: str | None = None
         self._cfg = None
 
@@ -46,7 +48,7 @@ class Pool:
             if self._region:
                 self._cfg.region = self._region
             self._cfg.validate()
-            self._image_uri = ensure_image(self._cfg)
+            self._image_uri = ensure_image(self._cfg, self._arch)
         return self._cfg, self._image_uri
 
     def map(
@@ -80,6 +82,7 @@ class Pool:
             max_cost=max_cost,
             cost_alert=cost_alert,
             timeout=timeout,
+            arch=self._arch,
         )
         return sess.run(list(items), fn, image_uri)
 
