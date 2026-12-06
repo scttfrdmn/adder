@@ -146,7 +146,8 @@ adder prints estimated and actual cost for every run:
 ## Requirements
 
 - Python 3.10+
-- AWS credentials configured (`aws configure`)
+- AWS credentials configured (`aws configure`), with `ecs:ListTasks` and
+  `ecs:DescribeTasks` so adder can notice workers that stopped without finishing
 - `burst-core` in PATH
 - Docker (for the first run — builds your environment image)
 
