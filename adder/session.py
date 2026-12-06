@@ -15,6 +15,7 @@ from botocore.config import Config as BotocoreConfig
 from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
 
 from . import cost as cost_mod
+from ._version import __version__
 from .config import Config, load as load_config
 from .errors import BurstCostLimitError, BurstPartialError, BurstTimeoutError
 from .serialize import deserialize_result, serialize_task
@@ -164,7 +165,7 @@ class Session:
         manifest = {
             "session_id": session_id,
             "language": "python",
-            "library_version": "0.1.0",
+            "library_version": __version__,
             "status": "initializing",
             "workers_requested": self._workers,
             "workers_actual": actual_workers,
@@ -642,7 +643,7 @@ def submit_detached(items: list, fn: Callable, cfg: Config, **kwargs: Any) -> st
     manifest = {
         "session_id": session_id,
         "language": "python",
-        "library_version": "0.1.0",
+        "library_version": __version__,
         "status": "initializing",
         "workers_requested": workers,
         "workers_actual": len(chunks),

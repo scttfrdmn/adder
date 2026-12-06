@@ -160,6 +160,7 @@ def map_tolerant(
     from .session import generate_session_id, _chunk_items, _task_key, _manifest_key, _boto3_client
     import json
     from datetime import datetime, timezone
+    from ._version import __version__
     from .serialize import serialize_task
 
     rate = cost_mod.estimate_cost_per_hour(cpu, sess._memory_gb, workers)
@@ -195,7 +196,7 @@ def map_tolerant(
     manifest = {
         "session_id": session_id,
         "language": "python",
-        "library_version": "0.1.0",
+        "library_version": __version__,
         "status": "initializing",
         "workers_requested": workers,
         "workers_actual": actual_workers,
