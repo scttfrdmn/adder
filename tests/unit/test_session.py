@@ -241,5 +241,7 @@ def test_session_run_partial_failure():
             session.run(items, fn, "fake-image-uri")
 
     err = exc_info.value
-    assert err.failed_count == 1
-    assert err.success_count >= 1
+    # the failed chunk held two items: one error for each
+    assert err.failed_count == 2
+    assert err.success_count == 2
+    assert err.results == [1, 2, None, None]
