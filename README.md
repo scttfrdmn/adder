@@ -58,6 +58,10 @@ adder setup
 This provisions the required AWS resources (S3 bucket, ECS cluster, IAM roles, ECR repository)
 in your account. Takes about 30 seconds. Idempotent — safe to run multiple times.
 
+The AWS identity that runs `adder.map()` also needs `ecs:ListTasks` and `ecs:DescribeTasks`:
+adder uses them to notice a worker whose ECS task stopped without finishing and fail its
+chunk. Without them it warns once and waits on the workers' status files (and `timeout`).
+
 ## API
 
 ### `adder.map()`

@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- A worker whose ECS task stops without writing a status (image pull failure, a
+  container that can't start, an OOM kill, a Spot interruption) no longer leaves
+  `map()`, `map_tolerant()`, `Pool.map()` or `DetachedSession.collect()` waiting until
+  `timeout`. Every 15 seconds adder asks ECS for the session's tasks and marks such a
+  task failed, writing its `.error` (the stop reason) and status `failed`, as aji does.
+  This needs `ecs:ListTasks` and `ecs:DescribeTasks`; without them adder warns once and
+  waits on the status files. A RunTask call that starts no task raises
+  `BurstSetupError` (#25).
+
 ## [0.1.0] - 2026-03-27
 
 ### Added
