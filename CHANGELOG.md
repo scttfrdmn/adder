@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- The version is 0.2.0, matching the v0.2.0 tag and release: `pyproject.toml`,
+  `adder.__version__` (`adder version`) and the manifests' `library_version` said
+  0.1.0. The manifests now use `adder.__version__` (#38).
+
+## [0.2.0] - 2026-06-07
+
+### Added
+- `adder.map_tolerant()`: returns `(results, errors)` instead of raising `BurstPartialError`
+- `arch` option (`"amd64"` or `"arm64"`) for `map()`, `map_tolerant()` and `CloudExecutor`:
+  the task definition's CPU architecture, for Graviton workers
+
+### Fixed
+- S3 uses path-style addressing
+- The joblib backend's `configure()` returns an int, as joblib expects
+
+### Changed
+- Development and CI use uv instead of hatch; integration tests run against substrate,
+  or real AWS with `BURST_USE_REAL_AWS=1`
+
 ## [0.1.0] - 2026-03-27
 
 ### Added
@@ -25,3 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `adder/cli.py`: `adder` CLI — `setup`, `status`, `session list/status/cleanup`, `config set/show`, `version`
 - Unit tests: moto-based, covering serialization, errors, config, cost, env, session lifecycle, executor, joblib backend
 - Integration tests: substrate-based, covering full orchestration with S3 (worker completion simulated)
+
+[Unreleased]: https://github.com/scttfrdmn/adder/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/scttfrdmn/adder/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/scttfrdmn/adder/releases/tag/v0.1.0

@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from click.testing import CliRunner
 
+from adder import __version__
 from adder.cli import main
 from adder.config import Config
 
@@ -42,7 +43,7 @@ def test_version_shows_adder_version(runner):
         patch("subprocess.run", side_effect=FileNotFoundError()),
     ):
         result = runner.invoke(main, ["version"])
-    assert "0.1.0" in result.output
+    assert __version__ in result.output
     assert result.exit_code == 0
 
 
@@ -53,7 +54,7 @@ def test_version_with_burst_core(runner):
     ):
         mock_run.return_value = MagicMock(returncode=0, stdout="0.4.0\n")
         result = runner.invoke(main, ["version"])
-    assert "0.1.0" in result.output
+    assert __version__ in result.output
     assert result.exit_code == 0
 
 
