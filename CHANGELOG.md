@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Workers log to `/burst/workers`, the CloudWatch Logs group `burst-core setup` creates,
+  with `awslogs-create-group`. The task definition named `/ecs/burst`, which nothing
+  creates, so on AWS the awslogs driver stopped every worker before it started (#23).
+
 ## [0.1.0] - 2026-03-27
 
 ### Added
