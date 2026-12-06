@@ -14,6 +14,7 @@ from moto import mock_aws
 import adder
 from adder.config import Config
 from adder.errors import BurstPartialError
+from adder.serialize import serialize_task
 from adder.session import (
     DetachedSession,
     Session,
@@ -120,7 +121,7 @@ def test_collect_tolerant_partial_failure():
         timeout=None,
     )
     import time
-    result = sess._collect(s3, session_id, 2, time.monotonic(), tolerant=True)
+    result = sess._collect(s3, session_id, 2, time.monotonic(), tolerant=True, chunk_sizes=[2, 2])
 
     assert isinstance(result, tuple)
     results, errors = result
@@ -129,9 +130,12 @@ def test_collect_tolerant_partial_failure():
     assert results[1] == 2
     assert errors[0] is None
     assert errors[1] is None
-    # chunk 1 failed: one None result, one error string
+    # chunk 1 failed: one None result and one error per item
     assert results[2] is None
     assert errors[2] is not None
+    assert results[3] is None
+    assert errors[3] == errors[2]
+    assert len(results) == len(errors) == 4
 
 
 @mock_aws
@@ -168,7 +172,7 @@ def test_collect_tolerant_does_not_raise_burst_partial_error():
     )
     import time
     # Must not raise
-    result = sess._collect(s3, session_id, 3, time.monotonic(), tolerant=True)
+    result = sess._collect(s3, session_id, 3, time.monotonic(), tolerant=True, chunk_sizes=[1, 1, 1])
     results, errors = result
     assert all(r is None for r in results)
     assert all(e is not None for e in errors)
@@ -216,7 +220,7 @@ def test_collect_non_tolerant_still_raises():
     )
     import time
     with pytest.raises(BurstPartialError):
-        sess._collect(s3, session_id, 2, time.monotonic(), tolerant=False)
+        sess._collect(s3, session_id, 2, time.monotonic(), tolerant=False, chunk_sizes=[1, 1])
 
 
 # ── DetachedSession.collect(tolerant=True) ────────────────────────────────────
@@ -261,7 +265,12 @@ def test_detached_collect_tolerant_partial_failure():
         Key=_task_key(session_id, 0, "status"),
         Body=b"done",
     )
-    # chunk 1 fails
+    # chunk 1 fails; its .task object holds its two items
+    s3.put_object(
+        Bucket=cfg.s3_bucket,
+        Key=_task_key(session_id, 1, "task"),
+        Body=serialize_task(abs, [3, 4]),
+    )
     s3.put_object(
         Bucket=cfg.s3_bucket,
         Key=_task_key(session_id, 1, "error"),
@@ -284,6 +293,8 @@ def test_detached_collect_tolerant_partial_failure():
     assert errors[1] is None
     assert results[2] is None
     assert errors[2] is not None
+    assert results[3] is None
+    assert errors[3] == errors[2]
 
 
 # ── adder.map_tolerant (unit: mock Session._collect) ─────────────────────────
@@ -342,7 +353,7 @@ def test_session_run_tolerant_via_collect():
         session_id = "py-20260315-tolrun01"
         fake_launch(None, s3, session_id, None, 2)
         start = time.monotonic()
-        result = session._collect(s3, session_id, 2, start, tolerant=True)
+        result = session._collect(s3, session_id, 2, start, tolerant=True, chunk_sizes=[2, 2])
 
     results, errors = result
     # chunk 0: two successes
@@ -350,9 +361,11 @@ def test_session_run_tolerant_via_collect():
     assert results[1] == 2
     assert errors[0] is None
     assert errors[1] is None
-    # chunk 1: one failure slot
+    # chunk 1: one failure slot per item
     assert results[2] is None
     assert errors[2] is not None
+    assert results[3] is None
+    assert errors[3] is not None
 
 
 def test_map_tolerant_empty_items(tmp_path, monkeypatch):

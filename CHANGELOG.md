@@ -22,6 +22,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Workers log to `/burst/workers`, the CloudWatch Logs group `burst-core setup` creates,
   with `awslogs-create-group`. The task definition named `/ecs/burst`, which nothing
   creates, so on AWS the awslogs driver stopped every worker before it started (#23).
+- A chunk that fails as a whole now gives one `None` result and one copy of its error
+  for each of its items, in `map_tolerant()`, `BurstPartialError` and
+  `DetachedSession.collect()`. It gave a single `None`, so with multi-item chunks the
+  lists were shorter than the input and later results sat at the wrong positions.
+  `BurstPartialError.success_count` counts the items without an error, including
+  those whose function returned `None` (#24).
 
 ## [0.1.0] - 2026-03-27
 

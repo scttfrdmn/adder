@@ -16,8 +16,8 @@ from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn, TimeEl
 
 from . import cost as cost_mod
 from .config import Config, load as load_config
-from .errors import BurstCostLimitError, BurstPartialError, BurstTimeoutError
-from .serialize import deserialize_result, serialize_task
+from .errors import BurstCostLimitError, BurstError, BurstPartialError, BurstTimeoutError
+from .serialize import deserialize_result, deserialize_task, serialize_task
 
 T = TypeVar("T")
 U = TypeVar("U")
@@ -81,6 +81,68 @@ def _boto3_client(service: str, region: str) -> Any:
             config=BotocoreConfig(s3={"addressing_style": "path"}),
         )
     return boto3.client(service, region_name=region)
+
+
+def _download_results(
+    s3: Any,
+    bucket: str,
+    session_id: str,
+    chunk_count: int,
+    chunk_sizes: list[int] | None = None,
+) -> tuple[list, list[str | None]]:
+    """Download every chunk's outcome and flatten it into item order.
+
+    Returns (results, errors), one entry per item: a done chunk contributes
+    its results with None errors; a failed chunk contributes None results and
+    its error message for each of its items (ARCHITECTURE.md,
+    BurstPartialError). The item count of a failed chunk comes from
+    chunk_sizes, or else from its .task object.
+    """
+
+    def outcome(i: int) -> tuple[list, list[str | None]]:
+        try:
+            status = s3.get_object(Bucket=bucket, Key=_task_key(session_id, i, "status"))
+            done = status["Body"].read().decode() == "done"
+        except Exception:
+            done = False
+        if done:
+            data = s3.get_object(Bucket=bucket, Key=_task_key(session_id, i, "result"))
+            chunk_results = deserialize_result(data["Body"].read())
+            return chunk_results, [None] * len(chunk_results)
+
+        try:
+            err = s3.get_object(Bucket=bucket, Key=_task_key(session_id, i, "error"))
+            message = err["Body"].read().decode().strip() or f"Task {_task_id(i)} failed"
+        except Exception:
+            message = f"Task {_task_id(i)} failed with unknown error"
+        if chunk_sizes is not None:
+            n = chunk_sizes[i]
+        else:
+            n = _count_task_items(s3, bucket, session_id, i)
+        return [None] * n, [message] * n
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=20) as pool:
+        outcomes = list(pool.map(outcome, range(chunk_count)))
+
+    results: list = []
+    errors: list[str | None] = []
+    for chunk_results, chunk_errors in outcomes:
+        results.extend(chunk_results)
+        errors.extend(chunk_errors)
+    return results, errors
+
+
+def _count_task_items(s3: Any, bucket: str, session_id: str, index: int) -> int:
+    """Number of items in a task's .task object."""
+    try:
+        data = s3.get_object(Bucket=bucket, Key=_task_key(session_id, index, "task"))
+        _fn, items = deserialize_task(data["Body"].read())
+    except Exception as e:
+        raise BurstError(
+            f"Task {_task_id(index)} failed, and its items can't be counted "
+            f"from its .task object: {e}"
+        ) from e
+    return len(items)
 
 
 class Session:
@@ -205,7 +267,9 @@ class Session:
         cost_mod.print_submitted(chunk_count)
 
         # Step 5: Poll and collect
-        results = self._collect(s3, session_id, chunk_count, start_time)
+        results = self._collect(
+            s3, session_id, chunk_count, start_time, chunk_sizes=[len(c) for c in chunks]
+        )
 
         elapsed = time.monotonic() - start_time
         cost_mod.print_completed(f"{elapsed:.1f}s")
@@ -353,8 +417,14 @@ class Session:
         chunk_count: int,
         start_time: float,
         tolerant: bool = False,
+        chunk_sizes: list[int] | None = None,
     ) -> list | tuple[list, list]:
-        """Poll until all tasks complete, then download and assemble results."""
+        """Poll until all tasks complete, then download and assemble results.
+
+        chunk_sizes gives each chunk's item count, so a chunk that failed as a
+        whole fills its positions; without it the counts are read from the
+        failed chunks' .task objects.
+        """
         cfg = self._cfg
         deadline = start_time + self._timeout if self._timeout is not None else None
 
@@ -384,56 +454,12 @@ class Session:
 
                 time.sleep(_POLL_INTERVAL)
 
-        # Download results concurrently
-        results_by_chunk: dict[int, list] = {}
-        errors_by_chunk: dict[int, str] = {}
-
-        def download_chunk(i: int) -> None:
-            key = _task_key(session_id, i, "status")
-            try:
-                resp = s3.get_object(Bucket=cfg.s3_bucket, Key=key)
-                status = resp["Body"].read().decode()
-            except Exception:
-                status = "failed"
-
-            if status == "done":
-                result_key = _task_key(session_id, i, "result")
-                data = s3.get_object(Bucket=cfg.s3_bucket, Key=result_key)["Body"].read()
-                results_by_chunk[i] = deserialize_result(data)
-            else:
-                error_key = _task_key(session_id, i, "error")
-                try:
-                    err_data = s3.get_object(Bucket=cfg.s3_bucket, Key=error_key)["Body"].read()
-                    errors_by_chunk[i] = err_data.decode()
-                except Exception:
-                    errors_by_chunk[i] = f"Task {_task_id(i)} failed with unknown error"
-
-        with concurrent.futures.ThreadPoolExecutor(max_workers=20) as pool:
-            list(pool.map(download_chunk, range(chunk_count)))
-
-        # Assemble in order
-        all_results = []
-        all_errors = []
-        any_failed = bool(errors_by_chunk)
-
-        for i in range(chunk_count):
-            if i in results_by_chunk:
-                chunk_results = results_by_chunk[i]
-                all_results.extend(chunk_results)
-                all_errors.extend([None] * len(chunk_results))
-            else:
-                # Estimate chunk size from errors
-                all_results.append(None)
-                all_errors.append(errors_by_chunk.get(i, "unknown error"))
-
-        if any_failed:
-            if tolerant:
-                return all_results, all_errors
-            raise BurstPartialError(results=all_results, errors=all_errors)
-
+        results, errors = _download_results(s3, cfg.s3_bucket, session_id, chunk_count, chunk_sizes)
         if tolerant:
-            return all_results, all_errors
-        return all_results
+            return results, errors
+        if any(e is not None for e in errors):
+            raise BurstPartialError(results=results, errors=errors)
+        return results
 
     def _count_statuses(self, s3: Any, session_id: str, chunk_count: int) -> tuple[int, int]:
         """Return (done_count, failed_count) across all tasks."""
@@ -516,13 +542,10 @@ class DetachedSession:
         cfg = self._cfg
         s3 = _boto3_client("s3", cfg.region)
 
-        # Read manifest to get chunk count and config
+        # Read manifest to get chunk count
         resp = s3.get_object(Bucket=cfg.s3_bucket, Key=_manifest_key(self._session_id))
         manifest = json.loads(resp["Body"].read())
         chunk_count = manifest["chunk_count"]
-        manifest["cpu"]
-        manifest["memory_gb"]
-        manifest["workers_actual"]
 
         deadline = time.monotonic() + timeout if timeout is not None else None
 
@@ -561,54 +584,12 @@ class DetachedSession:
                     break
                 time.sleep(_POLL_INTERVAL)
 
-        # Download and assemble
-        results_by_chunk: dict[int, list] = {}
-        errors_by_chunk: dict[int, str] = {}
-
-        def download(i: int) -> None:
-            key = _task_key(self._session_id, i, "status")
-            try:
-                r = s3.get_object(Bucket=cfg.s3_bucket, Key=key)
-                status = r["Body"].read().decode()
-            except Exception:
-                status = "failed"
-
-            if status == "done":
-                rkey = _task_key(self._session_id, i, "result")
-                data = s3.get_object(Bucket=cfg.s3_bucket, Key=rkey)["Body"].read()
-                results_by_chunk[i] = deserialize_result(data)
-            else:
-                ekey = _task_key(self._session_id, i, "error")
-                try:
-                    err = s3.get_object(Bucket=cfg.s3_bucket, Key=ekey)["Body"].read()
-                    errors_by_chunk[i] = err.decode()
-                except Exception:
-                    errors_by_chunk[i] = f"Task {_task_id(i)} failed"
-
-        with concurrent.futures.ThreadPoolExecutor(max_workers=20) as pool:
-            list(pool.map(download, range(chunk_count)))
-
-        all_results: list = []
-        all_errors: list = []
-        any_failed = bool(errors_by_chunk)
-
-        for i in range(chunk_count):
-            if i in results_by_chunk:
-                chunk_results = results_by_chunk[i]
-                all_results.extend(chunk_results)
-                all_errors.extend([None] * len(chunk_results))
-            else:
-                all_results.append(None)
-                all_errors.append(errors_by_chunk.get(i, "unknown error"))
-
-        if any_failed:
-            if tolerant:
-                return all_results, all_errors
-            raise BurstPartialError(results=all_results, errors=all_errors)
-
+        results, errors = _download_results(s3, cfg.s3_bucket, self._session_id, chunk_count)
         if tolerant:
-            return all_results, all_errors
-        return all_results
+            return results, errors
+        if any(e is not None for e in errors):
+            raise BurstPartialError(results=results, errors=errors)
+        return results
 
     def cleanup(self) -> None:
         """Delete all S3 objects for this session."""
