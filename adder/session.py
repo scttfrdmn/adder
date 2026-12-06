@@ -58,6 +58,168 @@ def _manifest_key(session_id: str) -> str:
     return f"sessions/{session_id}/manifest.json"
 
 
+# How often waiting asks ECS whether unfinished tasks' workers are alive.
+_LIVENESS_INTERVAL = 15.0
+
+
+def _is_terminal(status: str) -> bool:
+    return status in ("done", "failed")
+
+
+class _TaskWatcher:
+    """Polls a session's .status objects and checks its workers' liveness.
+
+    Every _LIVENESS_INTERVAL seconds it also asks ECS for the session's tasks
+    (by task definition family). A task whose ECS task has stopped without
+    writing a terminal status (image pull failure, a container that can't
+    start, an OOM kill, a Spot interruption) is marked failed on the worker's
+    behalf: .error gets the stop reason and .status "failed", so every reader
+    sees the same state, as aji does. If ECS can't be queried (for example,
+    no ecs:ListTasks permission), it warns once and relies on the status
+    objects and the caller's timeout.
+
+    ECS keeps stopped tasks for about an hour, so a worker that died longer
+    ago than that can't be detected.
+    """
+
+    def __init__(self, s3: Any, ecs: Any, cfg: Config, session_id: str, chunk_count: int) -> None:
+        self._s3 = s3
+        self._ecs = ecs
+        self._cfg = cfg
+        self._session_id = session_id
+        self.statuses = [""] * chunk_count
+        self._last_liveness = time.monotonic()
+        self._warned = False
+
+    def poll(self, start: int = 0, end: int | None = None) -> None:
+        """Re-read unfinished statuses in [start, end); check liveness when due."""
+        end = len(self.statuses) if end is None else end
+        self._refresh(start, end)
+        due = time.monotonic() - self._last_liveness >= _LIVENESS_INTERVAL
+        if due and not self.all_terminal(start, end):
+            self.check_liveness(start, end)
+            self._last_liveness = time.monotonic()
+
+    def all_terminal(self, start: int = 0, end: int | None = None) -> bool:
+        end = len(self.statuses) if end is None else end
+        return all(_is_terminal(s) for s in self.statuses[start:end])
+
+    def counts(self) -> tuple[int, int]:
+        """(done, failed) as last read."""
+        return self.statuses.count("done"), self.statuses.count("failed")
+
+    def _read_status(self, index: int) -> str:
+        key = _task_key(self._session_id, index, "status")
+        resp = self._s3.get_object(Bucket=self._cfg.s3_bucket, Key=key)
+        return resp["Body"].read().decode()
+
+    def _refresh(self, start: int, end: int) -> None:
+        for i in range(start, end):
+            if _is_terminal(self.statuses[i]):
+                continue
+            try:
+                self.statuses[i] = self._read_status(i)
+            except Exception:
+                pass  # no status yet
+
+    def check_liveness(self, start: int = 0, end: int | None = None) -> None:
+        """Mark unfinished tasks in [start, end) whose ECS tasks all stopped as failed."""
+        end = len(self.statuses) if end is None else end
+        try:
+            by_task_id = self._session_tasks()
+        except Exception as e:
+            if not self._warned:
+                cost_mod.print_warning(
+                    f"Cannot check ECS task state ({e}); waiting on S3 status files only"
+                )
+                self._warned = True
+            return
+
+        for i in range(start, end):
+            if _is_terminal(self.statuses[i]):
+                continue
+            tasks = by_task_id.get(_task_id(i), [])
+            if not tasks or any(t.get("lastStatus") != "STOPPED" for t in tasks):
+                continue  # not launched yet as far as ECS knows, or still alive
+            # The worker may have written its final status just before it stopped.
+            try:
+                status = self._read_status(i)
+            except Exception as e:
+                if not _is_no_such_key(e):
+                    continue  # can't tell; try again at the next check
+                status = ""
+            if _is_terminal(status):
+                self.statuses[i] = status
+                continue
+            try:
+                bucket = self._cfg.s3_bucket
+                reason = _stopped_task_reason(tasks[-1])
+                self._s3.put_object(
+                    Bucket=bucket, Key=_task_key(self._session_id, i, "error"), Body=reason.encode()
+                )
+                self._s3.put_object(
+                    Bucket=bucket, Key=_task_key(self._session_id, i, "status"), Body=b"failed"
+                )
+            except Exception:
+                continue
+            self.statuses[i] = "failed"
+
+    def _session_tasks(self) -> dict[str, list[dict]]:
+        """The session's ECS tasks (RUNNING or STOPPED), by BURST_TASK_ID."""
+        cluster = self._cfg.ecs_cluster
+        arns: list[str] = []
+        for desired in ("RUNNING", "STOPPED"):
+            kwargs: dict[str, Any] = {
+                "cluster": cluster,
+                "family": f"burst-{self._session_id}",
+                "desiredStatus": desired,
+            }
+            while True:
+                resp = self._ecs.list_tasks(**kwargs)
+                arns.extend(a for a in resp.get("taskArns", []) if a not in arns)
+                if not resp.get("nextToken"):
+                    break
+                kwargs["nextToken"] = resp["nextToken"]
+
+        by_task_id: dict[str, list[dict]] = {}
+        for i in range(0, len(arns), 100):  # DescribeTasks takes at most 100
+            resp = self._ecs.describe_tasks(cluster=cluster, tasks=arns[i : i + 100])
+            for task in resp.get("tasks", []):
+                task_id = _burst_task_id(task)
+                if task_id:
+                    by_task_id.setdefault(task_id, []).append(task)
+        return by_task_id
+
+
+def _burst_task_id(task: dict) -> str:
+    """The BURST_TASK_ID a task was launched with (its container override)."""
+    for override in task.get("overrides", {}).get("containerOverrides", []):
+        for var in override.get("environment", []):
+            if var.get("name") == "BURST_TASK_ID":
+                return var.get("value", "")
+    return ""
+
+
+def _stopped_task_reason(task: dict) -> str:
+    """e.g. 'ECS task stopped: OutOfMemoryError: Container killed ... (exit 137)'."""
+    detail = ""
+    exit_code = None
+    for container in task.get("containers", []):
+        detail = detail or container.get("reason", "")
+        if exit_code is None:
+            exit_code = container.get("exitCode")
+    detail = detail or task.get("stoppedReason", "") or task.get("stopCode", "")
+    message = f"ECS task stopped: {detail or 'no reason reported'}"
+    if exit_code is not None:
+        message += f" (exit {exit_code})"
+    return message
+
+
+def _is_no_such_key(e: Exception) -> bool:
+    code = getattr(e, "response", {}).get("Error", {}).get("Code", "")
+    return code in ("NoSuchKey", "404")
+
+
 def _chunk_items(items: list, n: int) -> list[list]:
     """Split items into n roughly equal chunks."""
     if not items:
@@ -362,7 +524,7 @@ class Session:
             wave_end = min(launched + wave_size, chunk_count)
             for i in range(launched, wave_end):
                 task_id = _task_id(i)
-                ecs.run_task(
+                resp = ecs.run_task(
                     cluster=cfg.ecs_cluster,
                     taskDefinition=task_def_arn,
                     launchType=launch_type,
@@ -385,6 +547,7 @@ class Session:
                     },
                     tags=[{"key": "burst-session-id", "value": session_id}],
                 )
+                _check_run_task(resp, task_id)
             launched = wave_end
             # If more waves, wait for this wave to finish before launching next
             if launched < chunk_count:
@@ -393,20 +556,11 @@ class Session:
     def _wait_wave(self, s3: Any, session_id: str, start: int, end: int) -> None:
         """Poll until all tasks in [start, end) are in a terminal state."""
         cfg = self._cfg
+        ecs = _boto3_client("ecs", cfg.region)
+        watcher = _TaskWatcher(s3, ecs, cfg, session_id, end)
         while True:
-            done = True
-            for i in range(start, end):
-                key = _task_key(session_id, i, "status")
-                try:
-                    resp = s3.get_object(Bucket=cfg.s3_bucket, Key=key)
-                    status = resp["Body"].read().decode()
-                    if status not in ("done", "failed"):
-                        done = False
-                        break
-                except Exception:
-                    done = False
-                    break
-            if done:
+            watcher.poll(start, end)
+            if watcher.all_terminal(start, end):
                 return
             time.sleep(_POLL_INTERVAL)
 
@@ -436,6 +590,8 @@ class Session:
             TimeElapsedColumn(),
         ) as progress:
             task = progress.add_task("Collecting results", total=chunk_count)
+            ecs = _boto3_client("ecs", cfg.region)
+            watcher = _TaskWatcher(s3, ecs, cfg, session_id, chunk_count)
 
             while True:
                 if deadline and time.monotonic() > deadline:
@@ -446,10 +602,11 @@ class Session:
                         status=status,
                     )
 
-                done_count, failed_count = self._count_statuses(s3, session_id, chunk_count)
+                watcher.poll()
+                done_count, failed_count = watcher.counts()
                 progress.update(task, completed=done_count + failed_count)
 
-                if done_count + failed_count >= chunk_count:
+                if watcher.all_terminal():
                     break
 
                 time.sleep(_POLL_INTERVAL)
@@ -557,6 +714,8 @@ class DetachedSession:
             TimeElapsedColumn(),
         ) as progress:
             ptask = progress.add_task("Collecting results", total=chunk_count)
+            ecs = _boto3_client("ecs", cfg.region)
+            watcher = _TaskWatcher(s3, ecs, cfg, self._session_id, chunk_count)
 
             while True:
                 if deadline and time.monotonic() > deadline:
@@ -567,20 +726,10 @@ class DetachedSession:
                         status=st,
                     )
 
-                done = failed = 0
-                for i in range(chunk_count):
-                    key = _task_key(self._session_id, i, "status")
-                    try:
-                        r = s3.get_object(Bucket=cfg.s3_bucket, Key=key)
-                        st = r["Body"].read().decode()
-                        if st == "done":
-                            done += 1
-                        elif st == "failed":
-                            failed += 1
-                    except Exception:
-                        pass
+                watcher.poll()
+                done, failed = watcher.counts()
                 progress.update(ptask, completed=done + failed)
-                if done + failed >= chunk_count:
+                if watcher.all_terminal():
                     break
                 time.sleep(_POLL_INTERVAL)
 
@@ -601,6 +750,24 @@ class DetachedSession:
             objects = [{"Key": obj["Key"]} for obj in page.get("Contents", [])]
             if objects:
                 s3.delete_objects(Bucket=cfg.s3_bucket, Delete={"Objects": objects})
+
+
+def _check_run_task(resp: dict, task_id: str) -> None:
+    """Raise BurstSetupError if RunTask started no task."""
+    from .errors import BurstSetupError
+
+    failures = resp.get("failures") or []
+    if resp.get("tasks") and not failures:
+        return
+    reason = "; ".join(
+        f.get("reason", "unknown reason") + (f" ({f['detail']})" if f.get("detail") else "")
+        for f in failures
+    )
+    raise BurstSetupError(
+        step="run_task",
+        cause=f"ECS didn't start worker {task_id}: {reason or 'RunTask returned no task'}",
+        remediation="Check the ECS cluster, the default VPC's subnets and your Fargate quota.",
+    )
 
 
 def submit_detached(items: list, fn: Callable, cfg: Config, **kwargs: Any) -> str:

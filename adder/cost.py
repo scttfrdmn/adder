@@ -64,5 +64,9 @@ def print_quota_warning(req: int, req_vcpu: int, actual: int, actual_vcpu: int) 
     )
 
 
+def print_warning(message: str) -> None:
+    _console.print(f"\u26a0 {message}", markup=False, emoji=False)
+
+
 def print_cost_alert(threshold: float) -> None:
     _console.print(f":warning: Estimated cost exceeds alert threshold of ${threshold:.2f}")
