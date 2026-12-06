@@ -36,6 +36,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   This needs `ecs:ListTasks` and `ecs:DescribeTasks`; without them adder warns once and
   waits on the status files. A RunTask call that starts no task raises
   `BurstSetupError` (#25).
+- `spot=True` launches workers with the `FARGATE_SPOT` capacity provider. It passed
+  `launchType="FARGATE_SPOT"`, which isn't a launch type, so ECS would reject every
+  RunTask call (#27).
 
 ## [0.1.0] - 2026-03-27
 

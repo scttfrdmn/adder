@@ -510,7 +510,15 @@ class Session:
         reg_resp = ecs.register_task_definition(**task_def)
         task_def_arn = reg_resp["taskDefinition"]["taskDefinitionArn"]
 
-        launch_type = "FARGATE_SPOT" if self._spot else "FARGATE"
+        # FARGATE_SPOT is a capacity provider (burst-core's cluster has it),
+        # not a launch type; RunTask takes one or the other.
+        capacity: dict[str, Any]
+        if self._spot:
+            capacity = {
+                "capacityProviderStrategy": [{"capacityProvider": "FARGATE_SPOT", "weight": 1}]
+            }
+        else:
+            capacity = {"launchType": "FARGATE"}
 
         # Wave-based launch if quota limits workers
         wave_size = chunk_count
@@ -527,7 +535,7 @@ class Session:
                 resp = ecs.run_task(
                     cluster=cfg.ecs_cluster,
                     taskDefinition=task_def_arn,
-                    launchType=launch_type,
+                    **capacity,
                     networkConfiguration={
                         "awsvpcConfiguration": {
                             "subnets": subnet_ids,
