@@ -110,6 +110,7 @@ def config_set(key: str, value: str) -> None:
         sys.exit(1)
     # Type-coerce value to match the field type
     current = getattr(cfg, key)
+    coerced: bool | int | float | str
     if isinstance(current, bool):
         coerced = value.lower() in ("true", "1", "yes")
     elif isinstance(current, int):

@@ -60,6 +60,7 @@ def test_map_basic(substrate_config):
     _setup_bucket(s3, cfg.s3_bucket)
 
     items = list(range(10))
+
     def fn(x):
         return x * 2
 
@@ -96,6 +97,7 @@ def test_map_result_ordering(substrate_config):
     _setup_bucket(s3, cfg.s3_bucket)
 
     items = list(range(15))
+
     def fn(x):
         return x**2
 
@@ -140,6 +142,7 @@ def test_map_tasks_uploaded_to_s3(substrate_config):
     _setup_bucket(s3, cfg.s3_bucket)
 
     items = [1, 2, 3, 4, 5]
+
     def fn(x):
         return x + 1
 
@@ -184,6 +187,7 @@ def test_map_manifest_written(substrate_config):
     _setup_bucket(s3, cfg.s3_bucket)
 
     items = [1, 2, 3]
+
     def fn(x):
         return x
 
@@ -224,6 +228,7 @@ def test_map_task_files_cleaned_up(substrate_config):
     _setup_bucket(s3, cfg.s3_bucket)
 
     items = [1, 2]
+
     def fn(x):
         return x
 

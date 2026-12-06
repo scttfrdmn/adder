@@ -4,32 +4,25 @@ from __future__ import annotations
 
 from typing import Callable, Iterable, Literal, TypeVar
 
+from .config import parse_memory_gb
 from .executor import CloudExecutor
 
 T = TypeVar("T")
 U = TypeVar("U")
 
-
-def _parse_memory_gb(memory: str) -> int:
-    """Parse memory string like '4GB' or '512MB' into integer GB."""
-    memory = memory.strip().upper()
-    if memory.endswith("GB"):
-        return int(memory[:-2])
-    if memory.endswith("MB"):
-        mb = int(memory[:-2])
-        return max(1, mb // 1024)
-    return int(memory)
+# Kept for callers of the old private name.
+_parse_memory_gb = parse_memory_gb
 
 
 def map(
     items: Iterable[T],
     fn: Callable[[T], U],
     *,
-    workers: int = 10,
-    cpu: int = 2,
-    memory: str = "4GB",
-    backend: Literal["fargate", "ec2"] = "fargate",
-    spot: bool = False,
+    workers: int | None = None,
+    cpu: int | None = None,
+    memory: str | None = None,
+    backend: Literal["fargate", "ec2"] | None = None,
+    spot: bool | None = None,
     max_cost: float | None = None,
     cost_alert: float | None = None,
     timeout: int | None = None,
@@ -39,29 +32,35 @@ def map(
     """Distribute items across AWS ECS workers and collect results.
 
     Synchronous — blocks until all tasks complete or an error occurs.
-    Returns results in the same order as the input items.
+    Returns results in the same order as the input items. Options left as
+    None take their value from ~/.burst/config.json (default_workers,
+    default_cpu, default_memory_gb, backend, spot, max_cost_per_job,
+    cost_alert_threshold), else the defaults shown.
 
     Args:
         items: Input items to process.
         fn: Function to apply to each item.
-        workers: Number of parallel ECS workers.
-        cpu: vCPUs per worker (0.25, 0.5, 1, 2, 4, 8, 16).
-        memory: Memory per worker (e.g. "4GB", "512MB").
-        backend: "fargate" (serverless) or "ec2".
+        workers: Number of parallel ECS workers (default 10).
+        cpu: Whole vCPUs per worker: 1, 2, 4, 8 or 16 (default 2). Fractional
+            Fargate sizes (0.25, 0.5) are not supported.
+        memory: Memory per worker (e.g. "4GB", "512MB"; default "4GB").
+        backend: "fargate" (serverless) or "ec2" (default "fargate").
         spot: Use Fargate Spot for ~70% cost savings (with interruption risk).
-        max_cost: Cancel job if estimated cost exceeds this USD amount.
-        cost_alert: Print warning if estimated cost exceeds this USD amount.
+        max_cost: Refuse to start if the estimated hourly cost exceeds this USD amount.
+        cost_alert: Print warning if the estimated hourly cost exceeds this USD amount.
         timeout: Maximum seconds to wait for completion.
         region: AWS region (defaults to ~/.burst/config.json value).
-        arch: CPU architecture for ECS task ("amd64" or "arm64").
+        arch: Worker CPU architecture, "amd64" or "arm64" (Graviton); the worker
+            image is built for it.
 
     Returns:
         List of results in the same order as items.
 
     Raises:
-        BurstPartialError: If some tasks fail.
+        BurstPartialError: If some items fail.
         BurstCostLimitError: If max_cost is exceeded.
-        BurstQuotaError: If workers cannot be provisioned at requested count.
+        BurstQuotaError: If the Fargate vCPU quota fits no worker. When it fits
+            fewer workers than requested, map() warns and uses fewer.
         BurstTimeoutError: If timeout is exceeded.
         BurstSetupError: If AWS configuration is missing (run `adder setup`).
     """
@@ -83,11 +82,11 @@ def map_tolerant(
     items: Iterable[T],
     fn: Callable[[T], U],
     *,
-    workers: int = 10,
-    cpu: int = 2,
-    memory: str = "4GB",
-    backend: Literal["fargate", "ec2"] = "fargate",
-    spot: bool = False,
+    workers: int | None = None,
+    cpu: int | None = None,
+    memory: str | None = None,
+    backend: Literal["fargate", "ec2"] | None = None,
+    spot: bool | None = None,
     max_cost: float | None = None,
     cost_alert: float | None = None,
     timeout: int | None = None,
@@ -98,20 +97,7 @@ def map_tolerant(
 
     Like map() but never raises BurstPartialError. results[i] is None where
     item i failed; errors[i] is an error message string or None on success.
-
-    Args:
-        items: Input items to process.
-        fn: Function to apply to each item.
-        workers: Number of parallel ECS workers.
-        cpu: vCPUs per worker (0.25, 0.5, 1, 2, 4, 8, 16).
-        memory: Memory per worker (e.g. "4GB", "512MB").
-        backend: "fargate" (serverless) or "ec2".
-        spot: Use Fargate Spot for ~70% cost savings (with interruption risk).
-        max_cost: Cancel job if estimated cost exceeds this USD amount.
-        cost_alert: Print warning if estimated cost exceeds this USD amount.
-        timeout: Maximum seconds to wait for completion.
-        region: AWS region (defaults to ~/.burst/config.json value).
-        arch: CPU architecture for ECS task ("amd64" or "arm64").
+    Options as for map().
 
     Returns:
         Tuple of (results, errors). results[i] is the return value of fn(items[i])
@@ -120,125 +106,22 @@ def map_tolerant(
 
     Raises:
         BurstCostLimitError: If max_cost is exceeded.
+        BurstQuotaError: If the Fargate vCPU quota fits no worker.
         BurstTimeoutError: If timeout is exceeded.
         BurstSetupError: If AWS configuration is missing (run `adder setup`).
     """
-    items_list = list(items)
-    if not items_list:
-        return [], []
-
-    from .config import load as load_config
-    from .env import ensure_image
-    from .session import Session
-
-    cfg = load_config()
-    if region:
-        cfg.region = region
-
-    cfg.validate()
-    image_uri = ensure_image(cfg)
-
-    sess = Session(
-        cfg=cfg,
+    executor = CloudExecutor(
         workers=workers,
         cpu=cpu,
-        memory_gb=_parse_memory_gb(memory),
+        memory=memory,
         backend=backend,
         spot=spot,
         max_cost=max_cost,
         cost_alert=cost_alert,
-        timeout=timeout,
+        region=region,
         arch=arch,
     )
-
-    # Run the session up to (but not including) _collect, then call _collect tolerant.
-    # We reuse the Session.run() internals by calling _collect with tolerant=True.
-    # To do this we inline the relevant parts of Session.run() here.
-    import time
-    from . import cost as cost_mod
-    from .errors import BurstCostLimitError
-    from .session import generate_session_id, _chunk_items, _task_key, _manifest_key, _boto3_client
-    import json
-    from datetime import datetime, timezone
-    from .serialize import serialize_task
-
-    rate = cost_mod.estimate_cost_per_hour(cpu, sess._memory_gb, workers)
-    cost_mod.print_start(workers)
-    cost_mod.print_cost_estimate(rate)
-
-    if cost_alert and rate > cost_alert:
-        cost_mod.print_cost_alert(cost_alert)
-
-    if max_cost is not None and rate > max_cost:
-        raise BurstCostLimitError(limit=max_cost, estimated=rate, partial_results=[])
-
-    s3 = _boto3_client("s3", cfg.region)
-    ecs = _boto3_client("ecs", cfg.region)
-
-    session_id = generate_session_id()
-    start_time = time.monotonic()
-
-    actual_workers = workers
-    if cfg.fargate_quota_vcpu > 0:
-        max_workers = int(cfg.fargate_quota_vcpu // cpu)
-        if max_workers < workers:
-            cost_mod.print_quota_warning(workers, workers * cpu, max_workers, max_workers * cpu)
-            actual_workers = max_workers
-
-    chunks = _chunk_items(items_list, actual_workers)
-    chunk_count = len(chunks)
-    avg_chunk = len(items_list) // chunk_count if chunk_count else 0
-
-    cost_mod.print_processing(len(items_list), actual_workers)
-    cost_mod.print_chunks(chunk_count, avg_chunk)
-
-    manifest = {
-        "session_id": session_id,
-        "language": "python",
-        "library_version": "0.1.0",
-        "status": "initializing",
-        "workers_requested": workers,
-        "workers_actual": actual_workers,
-        "cpu": cpu,
-        "memory_gb": sess._memory_gb,
-        "backend": backend,
-        "spot": spot,
-        "region": cfg.region,
-        "cost_estimate_per_hour": rate,
-        "task_count": chunk_count,
-        "chunk_count": chunk_count,
-        "created_at": datetime.now(timezone.utc).isoformat(),
-        "updated_at": datetime.now(timezone.utc).isoformat(),
-        "tasks_total": chunk_count,
-        "tasks_complete": 0,
-        "tasks_failed": 0,
-        "workers_active": 0,
-        "cost_actual": 0.0,
-    }
-    s3.put_object(
-        Bucket=cfg.s3_bucket,
-        Key=_manifest_key(session_id),
-        Body=json.dumps(manifest).encode(),
+    results, errors = executor._run_batch(
+        list(items), fn, timeout=float(timeout) if timeout else None, tolerant=True
     )
-
-    for i, chunk in enumerate(chunks):
-        task_data = serialize_task(fn, chunk)
-        s3.put_object(
-            Bucket=cfg.s3_bucket,
-            Key=_task_key(session_id, i, "task"),
-            Body=task_data,
-        )
-
-    sess._launch_workers(ecs, s3, session_id, image_uri, chunk_count)
-    cost_mod.print_submitted(chunk_count)
-
-    results, errors = sess._collect(s3, session_id, chunk_count, start_time, tolerant=True)
-
-    elapsed = time.monotonic() - start_time
-    cost_mod.print_completed(f"{elapsed:.1f}s")
-    actual_cost = cost_mod.estimate_cost(cpu, sess._memory_gb, actual_workers, elapsed / 3600)
-    cost_mod.print_actual_cost(actual_cost)
-
-    sess._cleanup_tasks(s3, session_id, chunk_count)
-
     return results, errors

@@ -1,13 +1,16 @@
-"""Cost estimation and display for adder — matches ARCHITECTURE.md format exactly."""
+"""Cost estimation and display for adder.
+
+The lines match ARCHITECTURE.md, "Cost Reporting Format", character for
+character, and aji's internal/cost. They are written to stderr as plain text:
+no markup, emoji codes, highlighting or wrapping.
+"""
 
 from __future__ import annotations
 
-from rich.console import Console
+import sys
 
 FARGATE_VCPU_PER_HOUR = 0.04048
 FARGATE_GB_PER_HOUR = 0.004445
-
-_console = Console(stderr=True)
 
 
 def estimate_cost_per_hour(cpu: int, memory_gb: int, workers: int) -> float:
@@ -20,49 +23,70 @@ def estimate_cost(cpu: int, memory_gb: int, workers: int, hours: float) -> float
     return estimate_cost_per_hour(cpu, memory_gb, workers) * hours
 
 
+def format_duration(seconds: float) -> str:
+    """Format a duration as aji does: "15.3s", or "2m 4.5s" from a minute up."""
+    if seconds < 60:
+        return f"{seconds:.1f}s"
+    minutes = int(seconds // 60)
+    return f"{minutes}m {seconds - minutes * 60:.1f}s"
+
+
+def _emit(line: str) -> None:
+    print(line, file=sys.stderr, flush=True)
+
+
 def print_start(workers: int) -> None:
-    _console.print(f":rocket: Starting burst cluster with {workers} workers")
+    _emit(f"\U0001f680 Starting burst cluster with {workers} workers")
 
 
 def print_cost_estimate(rate: float) -> None:
-    _console.print(f":money_bag: Estimated cost: ~${rate:.2f}/hour")
+    _emit(f"\U0001f4b0 Estimated cost: ~${rate:.2f}/hour")
 
 
 def print_processing(total: int, workers: int) -> None:
-    _console.print(f":bar_chart: Processing {total} items with {workers} workers")
+    _emit(f"\U0001f4ca Processing {total} items with {workers} workers")
 
 
 def print_chunks(chunks: int, avg: int) -> None:
-    _console.print(f":package: Created {chunks} chunks (avg {avg} items per chunk)")
+    _emit(f"\U0001f4e6 Created {chunks} chunks (avg {avg} items per chunk)")
+
+
+def print_submitting() -> None:
+    _emit("\U0001f680 Submitting tasks...")
 
 
 def print_submitted(n: int) -> None:
-    _console.print(":rocket: Submitting tasks...")
-    _console.print(f":white_check_mark: Submitted {n} tasks")
+    _emit(f"\u2713 Submitted {n} tasks")
 
 
-def print_progress(done: int, total: int, elapsed: str) -> None:
-    _console.print(f":hourglass_flowing_sand: Progress: {done}/{total} tasks ({elapsed} elapsed)")
+def print_progress(done: int, total: int, elapsed: float) -> None:
+    _emit(f"\u23f3 Progress: {done}/{total} tasks ({format_duration(elapsed)} elapsed)")
 
 
-def print_completed(elapsed: str) -> None:
-    _console.print(f":white_check_mark: Completed in {elapsed}")
+def print_completed(elapsed: float) -> None:
+    """The completion line, after the blank line that ends the progress lines."""
+    _emit("")
+    _emit(f"\u2713 Completed in {format_duration(elapsed)}")
 
 
 def print_actual_cost(cost: float) -> None:
-    _console.print(f":money_bag: Actual cost: ${cost:.2f}")
+    _emit(f"\U0001f4b0 Actual cost: ${cost:.2f}")
 
 
 def print_quota_warning(req: int, req_vcpu: int, actual: int, actual_vcpu: int) -> None:
-    _console.print(
-        f":warning: Requested {req} workers ({req_vcpu} vCPUs) but quota allows "
+    _emit(
+        f"\u26a0 Requested {req} workers ({req_vcpu} vCPUs) but quota allows "
         f"{actual} workers ({actual_vcpu} vCPUs)"
     )
-    _console.print(
-        f":warning: Using {actual} workers instead. Request quota increase: "
+    _emit(
+        f"\u26a0 Using {actual} workers instead. Request quota increase: "
         "https://console.aws.amazon.com/servicequotas/"
     )
 
 
+def print_warning(message: str) -> None:
+    _emit(f"\u26a0 {message}")
+
+
 def print_cost_alert(threshold: float) -> None:
-    _console.print(f":warning: Estimated cost exceeds alert threshold of ${threshold:.2f}")
+    _emit(f"\u26a0 Estimated cost exceeds alert threshold of ${threshold:.2f}")

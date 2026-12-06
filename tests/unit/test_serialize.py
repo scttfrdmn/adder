@@ -10,8 +10,10 @@ from adder.serialize import (
 
 def test_serialize_task_roundtrip_lambda():
     """cloudpickle must handle lambda functions."""
+
     def fn(x):
         return x * 2
+
     items = [1, 2, 3]
     data = serialize_task(fn, items)
     assert isinstance(data, bytes)
@@ -41,6 +43,7 @@ def test_serialize_task_includes_python_version():
 
     def fn(x):
         return x
+
     data = serialize_task(fn, [])
     payload = cloudpickle.loads(data)
     assert "python_version" in payload

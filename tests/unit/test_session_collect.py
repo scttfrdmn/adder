@@ -156,6 +156,10 @@ def test_detached_session_status():
         Body=json.dumps(manifest).encode(),
     )
 
+    # While running, the counts come from the status objects, not the manifest
+    for i in range(3):
+        s3.put_object(Bucket=cfg.s3_bucket, Key=_task_key(session_id, i, "status"), Body=b"done")
+
     ds = DetachedSession(session_id=session_id, cfg=cfg)
     status = ds.status()
 
@@ -163,6 +167,7 @@ def test_detached_session_status():
     assert status.status == "running"
     assert status.tasks_total == 5
     assert status.tasks_complete == 3
+    assert status.workers_active == 2
 
 
 @mock_aws
@@ -267,6 +272,7 @@ def test_session_run_timeout():
     s3.create_bucket(Bucket=cfg.s3_bucket)
 
     items = [1, 2, 3]
+
     def fn(x):
         return x
 

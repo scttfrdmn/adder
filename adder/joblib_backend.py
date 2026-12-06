@@ -31,11 +31,11 @@ class AdderBackend(ParallelBackendBase):
         self,
         nesting_level: int | None = None,
         inner_max_num_threads: int | None = None,
-        workers: int = 10,
-        cpu: int = 2,
-        memory: str = "4GB",
-        backend: str = "fargate",
-        spot: bool = False,
+        workers: int | None = None,
+        cpu: int | None = None,
+        memory: str | None = None,
+        backend: str | None = None,
+        spot: bool | None = None,
         max_cost: float | None = None,
         region: str | None = None,
         **kwargs: Any,
@@ -50,9 +50,7 @@ class AdderBackend(ParallelBackendBase):
         self._region = region
         self._executor: Any = None
 
-    def configure(
-        self, n_jobs: int = 1, parallel: Any = None, **backend_args: Any
-    ) -> int:
+    def configure(self, n_jobs: int = 1, parallel: Any = None, **backend_args: Any) -> int:
         """Configure the backend. Called by joblib before dispatching work."""
         self.parallel = parallel
         self._executor = self._make_executor()
@@ -61,10 +59,18 @@ class AdderBackend(ParallelBackendBase):
     def effective_n_jobs(self, n_jobs: int = 1) -> int:
         """Return the effective number of jobs."""
         if n_jobs == -1:
-            return self._workers
+            return self._worker_count()
         if n_jobs < 0:
-            return max(1, self._workers + 1 + n_jobs)
+            return max(1, self._worker_count() + 1 + n_jobs)
         return max(1, n_jobs)
+
+    def _worker_count(self) -> int:
+        """workers, else default_workers from the config file, else 10."""
+        if self._workers is not None:
+            return self._workers
+        from .config import load as load_config, resolve_options
+
+        return resolve_options(load_config()).workers
 
     def apply_async(self, func: Callable, callback: Callable | None = None) -> Any:
         """Submit a batch of calls as a cloud task.
