@@ -362,7 +362,7 @@ def test_pool_builds_and_launches_its_arch(tmp_path, monkeypatch):
 
     cfg = _cfg()
     with (
-        patch("adder.config.load", return_value=cfg),
+        patch("adder.pool.load_config", return_value=cfg),
         patch("adder.env.ensure_image", return_value="img") as ensure,
         patch("adder.session.Session.run", return_value=[2]) as run,
         patch("adder.session.Session.__init__", return_value=None) as init,

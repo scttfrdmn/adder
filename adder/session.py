@@ -16,8 +16,14 @@ from rich.progress import BarColumn, Progress, SpinnerColumn, TextColumn, TimeEl
 
 from . import cost as cost_mod
 from ._version import __version__
-from .config import Config, load as load_config
-from .errors import BurstCostLimitError, BurstError, BurstPartialError, BurstTimeoutError
+from .config import Config, load as load_config, resolve_options
+from .errors import (
+    BurstCostLimitError,
+    BurstError,
+    BurstPartialError,
+    BurstQuotaError,
+    BurstTimeoutError,
+)
 from .serialize import deserialize_result, deserialize_task, serialize_task
 
 T = TypeVar("T")
@@ -308,6 +314,105 @@ def _count_task_items(s3: Any, bucket: str, session_id: str, index: int) -> int:
     return len(items)
 
 
+@dataclass
+class _Launch:
+    """A launched session, from Session._start to Session._finish."""
+
+    session_id: str
+    chunk_sizes: list[int]
+    workers: int
+    start_time: float
+    manifest: dict
+    task_def_arn: str | None
+    s3: Any
+    ecs: Any
+
+
+def _env_hash(image_uri: str) -> str:
+    """The manifest's env_hash: the worker image's tag, which is its env hash."""
+    name = image_uri.rsplit("/", 1)[-1]
+    return f"sha256:{name.rsplit(':', 1)[1]}" if ":" in name else ""
+
+
+def _update_manifest(s3: Any, bucket: str, manifest: dict, **fields: Any) -> None:
+    """Rewrite the manifest with fields changed. Errors are ignored, as in aji:
+    the manifest records progress; it doesn't drive the session."""
+    manifest.update(fields, updated_at=datetime.now(timezone.utc).isoformat())
+    try:
+        s3.put_object(
+            Bucket=bucket,
+            Key=_manifest_key(manifest["session_id"]),
+            Body=json.dumps(manifest).encode(),
+        )
+    except Exception:
+        pass
+
+
+def _failed_chunks(errors: list, chunk_sizes: list[int]) -> int:
+    """Number of chunks whose items failed (a failed chunk fails all its items)."""
+    failed = 0
+    offset = 0
+    for size in chunk_sizes:
+        if size and errors[offset] is not None:
+            failed += 1
+        offset += size
+    return failed
+
+
+def _deregister_task_definition(ecs: Any, task_def_arn: str | None) -> None:
+    """Deregister a session's task definition (ARCHITECTURE.md step 7). Best effort."""
+    if not task_def_arn:
+        return
+    try:
+        ecs.deregister_task_definition(taskDefinition=task_def_arn)
+    except Exception:
+        pass
+
+
+# Fargate vCPU quotas, as reported in BurstQuotaError.quota_name (same as aji).
+_QUOTA_ON_DEMAND = ("L-3032A538", "Fargate On-Demand vCPU resource count")
+_QUOTA_SPOT = ("L-36FBB829", "Fargate Spot vCPU resource count")
+
+
+def _fargate_vcpu_quota(cfg: Config, spot: bool) -> tuple[str, float]:
+    """Name and value of the Fargate vCPU quota that limits a job's workers.
+
+    Reads the Spot quota for a Spot job, falling back to the on-demand quota,
+    from Service Quotas. If neither can be read, uses fargate_quota_vcpu from
+    the config. A value of 0 means unknown: no cap.
+    """
+    client = _boto3_client("service-quotas", cfg.region)
+    for code, name in [_QUOTA_SPOT, _QUOTA_ON_DEMAND] if spot else [_QUOTA_ON_DEMAND]:
+        try:
+            resp = client.get_service_quota(ServiceCode="fargate", QuotaCode=code)
+            value = resp["Quota"]["Value"]
+        except Exception:
+            continue
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+            return f"{name} ({code})", float(value)
+    if cfg.fargate_quota_vcpu and cfg.fargate_quota_vcpu > 0:
+        return "fargate_quota_vcpu (config)", float(cfg.fargate_quota_vcpu)
+    return "", 0.0
+
+
+def _workers_within_quota(requested: int, cpu: int, quota_name: str, quota_vcpu: float) -> int:
+    """How many of the requested workers, at cpu vCPUs each, fit in the quota.
+
+    A quota of 0 is unknown and allows all of them. Raises BurstQuotaError if
+    not even one fits.
+    """
+    if quota_vcpu <= 0:
+        return requested
+    fit = int(quota_vcpu // cpu)
+    if fit >= requested:
+        return requested
+    if fit < 1:
+        raise BurstQuotaError(
+            requested=requested, actual=0, quota_name=quota_name, quota_value=quota_vcpu
+        )
+    return fit
+
+
 class Session:
     """Manages the full 7-step worker lifecycle synchronously."""
 
@@ -335,116 +440,164 @@ class Session:
         self._timeout = timeout
         self._arch = arch
 
-    def run(self, items: list, fn: Callable, image_uri: str) -> list:
-        """Execute the full 7-step lifecycle. Returns results in original order."""
-        cfg = self._cfg
+    def run(
+        self, items: list, fn: Callable, image_uri: str, tolerant: bool = False
+    ) -> list | tuple[list, list]:
+        """Run the whole lifecycle and return results in input order.
+
+        With tolerant=True, return (results, errors) instead of raising
+        BurstPartialError.
+        """
         items = list(items)
         if not items:
-            return []
+            return ([], []) if tolerant else []
+        return self._finish(self._start(items, fn, image_uri), tolerant)
 
-        # Step 1: Already done (image_uri passed in)
+    def submit(self, items: list, fn: Callable, image_uri: str) -> str:
+        """Run steps 1-5 (through worker launch) and return the session ID.
 
-        # Step 2: Session initialization — cost/quota checks before any AWS calls
+        The workers keep running after the caller exits; collect with
+        attach(session_id).collect().
+        """
+        items = list(items)
+        if not items:
+            raise ValueError("nothing to submit: items is empty")
+        return self._start(items, fn, image_uri).session_id
+
+    def _start(self, items: list, fn: Callable, image_uri: str) -> _Launch:
+        """Check cost and quota, write the manifest and tasks, launch workers."""
+        cfg = self._cfg
+
+        # Cost and quota checks before anything is written to S3
         rate = cost_mod.estimate_cost_per_hour(self._cpu, self._memory_gb, self._workers)
+        if self._max_cost is not None and rate > self._max_cost:
+            raise BurstCostLimitError(limit=self._max_cost, estimated=rate, partial_results=[])
+        quota_name, quota_vcpu = _fargate_vcpu_quota(cfg, self._spot)
+        workers = _workers_within_quota(self._workers, self._cpu, quota_name, quota_vcpu)
 
-        cost_mod.print_start(self._workers)
+        if workers < self._workers:
+            cost_mod.print_quota_warning(
+                self._workers, self._workers * self._cpu, workers, workers * self._cpu
+            )
+        if self._cost_alert is not None and rate > self._cost_alert:
+            cost_mod.print_cost_alert(self._cost_alert)
+        cost_mod.print_start(workers)
         cost_mod.print_cost_estimate(rate)
 
-        if self._cost_alert and rate > self._cost_alert:
-            cost_mod.print_cost_alert(self._cost_alert)
-
-        if self._max_cost is not None and rate > self._max_cost:
-            raise BurstCostLimitError(
-                limit=self._max_cost,
-                estimated=rate,
-                partial_results=[],
-            )
+        chunks = _chunk_items(items, workers)
+        cost_mod.print_processing(len(items), workers)
+        cost_mod.print_chunks(len(chunks), len(items) // len(chunks))
 
         s3 = _boto3_client("s3", cfg.region)
         ecs = _boto3_client("ecs", cfg.region)
-
         session_id = generate_session_id()
-        start_time = time.monotonic()
-
-        # Check / adjust worker count against quota
-        actual_workers = self._workers
-        if cfg.fargate_quota_vcpu > 0:
-            max_workers = int(cfg.fargate_quota_vcpu // self._cpu)
-            if max_workers < self._workers:
-                cost_mod.print_quota_warning(
-                    self._workers,
-                    self._workers * self._cpu,
-                    max_workers,
-                    max_workers * self._cpu,
-                )
-                actual_workers = max_workers
-
-        chunks = _chunk_items(items, actual_workers)
-        chunk_count = len(chunks)
-        avg_chunk = len(items) // chunk_count if chunk_count else 0
-
-        cost_mod.print_processing(len(items), actual_workers)
-        cost_mod.print_chunks(chunk_count, avg_chunk)
-
-        # Write manifest
-        manifest = {
-            "session_id": session_id,
-            "language": "python",
-            "library_version": __version__,
-            "status": "initializing",
-            "workers_requested": self._workers,
-            "workers_actual": actual_workers,
-            "cpu": self._cpu,
-            "memory_gb": self._memory_gb,
-            "backend": self._backend,
-            "spot": self._spot,
-            "region": cfg.region,
-            "cost_estimate_per_hour": rate,
-            "task_count": chunk_count,
-            "chunk_count": chunk_count,
-            "created_at": datetime.now(timezone.utc).isoformat(),
-            "updated_at": datetime.now(timezone.utc).isoformat(),
-            "tasks_total": chunk_count,
-            "tasks_complete": 0,
-            "tasks_failed": 0,
-            "workers_active": 0,
-            "cost_actual": 0.0,
-        }
+        manifest = self._new_manifest(session_id, image_uri, workers, rate, len(chunks))
         s3.put_object(
             Bucket=cfg.s3_bucket,
             Key=_manifest_key(session_id),
             Body=json.dumps(manifest).encode(),
         )
 
-        # Step 3: Upload task files
-        for i, chunk in enumerate(chunks):
-            task_data = serialize_task(fn, chunk)
-            s3.put_object(
-                Bucket=cfg.s3_bucket,
-                Key=_task_key(session_id, i, "task"),
-                Body=task_data,
-            )
+        start_time = time.monotonic()
+        try:
+            for i, chunk in enumerate(chunks):
+                s3.put_object(
+                    Bucket=cfg.s3_bucket,
+                    Key=_task_key(session_id, i, "task"),
+                    Body=serialize_task(fn, chunk),
+                )
+            task_def_arn = self._launch_workers(ecs, s3, session_id, image_uri, len(chunks))
+        except Exception:
+            _update_manifest(s3, cfg.s3_bucket, manifest, status="failed")
+            raise
+        cost_mod.print_submitted(len(chunks))
+        _update_manifest(s3, cfg.s3_bucket, manifest, status="running")
 
-        # Step 4: Launch ECS workers
-        self._launch_workers(ecs, s3, session_id, image_uri, chunk_count)
-        cost_mod.print_submitted(chunk_count)
-
-        # Step 5: Poll and collect
-        results = self._collect(
-            s3, session_id, chunk_count, start_time, chunk_sizes=[len(c) for c in chunks]
+        return _Launch(
+            session_id=session_id,
+            chunk_sizes=[len(c) for c in chunks],
+            workers=workers,
+            start_time=start_time,
+            manifest=manifest,
+            task_def_arn=task_def_arn,
+            s3=s3,
+            ecs=ecs,
         )
 
-        elapsed = time.monotonic() - start_time
+    def _finish(self, launch: _Launch, tolerant: bool) -> list | tuple[list, list]:
+        """Wait for the workers, collect, record the outcome and clean up.
+
+        A BurstTimeoutError propagates with the session left as is: workers
+        may still be running, and attach(session_id).collect() can finish it.
+        """
+        cfg = self._cfg
+        chunk_count = len(launch.chunk_sizes)
+        results, errors = self._collect(
+            launch.s3,
+            launch.session_id,
+            chunk_count,
+            launch.start_time,
+            tolerant=True,
+            chunk_sizes=launch.chunk_sizes,
+        )
+
+        elapsed = time.monotonic() - launch.start_time
         cost_mod.print_completed(f"{elapsed:.1f}s")
         actual_cost = cost_mod.estimate_cost(
-            self._cpu, self._memory_gb, actual_workers, elapsed / 3600
+            self._cpu, self._memory_gb, launch.workers, elapsed / 3600
         )
         cost_mod.print_actual_cost(actual_cost)
 
-        # Cleanup task files
-        self._cleanup_tasks(s3, session_id, chunk_count)
+        failed_tasks = _failed_chunks(errors, launch.chunk_sizes)
+        _update_manifest(
+            launch.s3,
+            cfg.s3_bucket,
+            launch.manifest,
+            status="complete",
+            tasks_complete=chunk_count - failed_tasks,
+            tasks_failed=failed_tasks,
+            workers_active=0,
+            elapsed_seconds=elapsed,
+            cost_actual=actual_cost,
+        )
+        self._cleanup_tasks(launch.s3, launch.session_id, chunk_count)
+        _deregister_task_definition(launch.ecs, launch.task_def_arn)
 
+        if tolerant:
+            return results, errors
+        if any(e is not None for e in errors):
+            raise BurstPartialError(results=results, errors=errors)
         return results
+
+    def _new_manifest(
+        self, session_id: str, image_uri: str, workers: int, rate: float, chunk_count: int
+    ) -> dict:
+        now = datetime.now(timezone.utc).isoformat()
+        return {
+            "session_id": session_id,
+            "language": "python",
+            "library_version": __version__,
+            "env_hash": _env_hash(image_uri),
+            "status": "initializing",
+            "workers_requested": self._workers,
+            "workers_actual": workers,
+            "cpu": self._cpu,
+            "memory_gb": self._memory_gb,
+            "backend": self._backend,
+            "spot": self._spot,
+            "region": self._cfg.region,
+            "cost_estimate_per_hour": rate,
+            "task_count": chunk_count,
+            "chunk_count": chunk_count,
+            "created_at": now,
+            "updated_at": now,
+            "tasks_total": chunk_count,
+            "tasks_complete": 0,
+            "tasks_failed": 0,
+            "workers_active": 0,
+            "elapsed_seconds": 0.0,
+            "cost_actual": 0.0,
+        }
 
     def _launch_workers(
         self,
@@ -453,7 +606,11 @@ class Session:
         session_id: str,
         image_uri: str,
         chunk_count: int,
-    ) -> None:
+    ) -> str:
+        """Register the session's task definition and run one task per chunk.
+
+        Returns the task definition ARN.
+        """
         cfg = self._cfg
 
         # Describe VPC subnets/security groups
@@ -561,6 +718,7 @@ class Session:
             # If more waves, wait for this wave to finish before launching next
             if launched < chunk_count:
                 self._wait_wave(s3, session_id, launched - wave_size, launched)
+        return task_def_arn
 
     def _wait_wave(self, s3: Any, session_id: str, start: int, end: int) -> None:
         """Poll until all tasks in [start, end) are in a terminal state."""
@@ -780,68 +938,46 @@ def _check_run_task(resp: dict, task_id: str) -> None:
 
 
 def submit_detached(items: list, fn: Callable, cfg: Config, **kwargs: Any) -> str:
-    """Start a detached session. Returns the session_id.
+    """Start a detached session and return its ID.
 
-    The calling process can exit after this returns.
+    The calling process can exit after this returns. kwargs are the job's
+    options: workers, cpu, memory (e.g. "4GB") or memory_gb, backend, spot,
+    arch, max_cost, cost_alert. Unset ones come from the config file.
     """
     from .env import ensure_image
 
-    workers = kwargs.get("workers", cfg.default_workers)
-    cpu = kwargs.get("cpu", cfg.default_cpu)
-    memory_gb = kwargs.get("memory_gb", cfg.default_memory_gb)
-    backend = kwargs.get("backend", cfg.backend)
-    spot = kwargs.get("spot", cfg.spot)
-
+    items = list(items)
+    if not items:
+        raise ValueError("nothing to submit: items is empty")
+    cfg.validate()
+    memory = kwargs.get("memory")
+    if memory is None and kwargs.get("memory_gb") is not None:
+        memory = str(kwargs["memory_gb"])
+    opts = resolve_options(
+        cfg,
+        workers=kwargs.get("workers"),
+        cpu=kwargs.get("cpu"),
+        memory=memory,
+        backend=kwargs.get("backend"),
+        spot=kwargs.get("spot"),
+        max_cost=kwargs.get("max_cost"),
+        cost_alert=kwargs.get("cost_alert"),
+    )
     arch = kwargs.get("arch", "amd64")
     image_uri = ensure_image(cfg, arch)
-    items = list(items)
-    chunks = _chunk_items(items, workers)
-    session_id = generate_session_id()
-
-    s3 = _boto3_client("s3", cfg.region)
-    ecs = _boto3_client("ecs", cfg.region)
-
-    manifest = {
-        "session_id": session_id,
-        "language": "python",
-        "library_version": __version__,
-        "status": "initializing",
-        "workers_requested": workers,
-        "workers_actual": len(chunks),
-        "cpu": cpu,
-        "memory_gb": memory_gb,
-        "backend": backend,
-        "spot": spot,
-        "region": cfg.region,
-        "cost_estimate_per_hour": cost_mod.estimate_cost_per_hour(cpu, memory_gb, workers),
-        "task_count": len(chunks),
-        "chunk_count": len(chunks),
-        "created_at": datetime.now(timezone.utc).isoformat(),
-        "updated_at": datetime.now(timezone.utc).isoformat(),
-        "tasks_total": len(chunks),
-        "tasks_complete": 0,
-        "tasks_failed": 0,
-        "workers_active": 0,
-        "cost_actual": 0.0,
-    }
-    s3.put_object(
-        Bucket=cfg.s3_bucket,
-        Key=_manifest_key(session_id),
-        Body=json.dumps(manifest).encode(),
+    sess = Session(
+        cfg,
+        opts.workers,
+        opts.cpu,
+        opts.memory_gb,
+        opts.backend,
+        opts.spot,
+        opts.max_cost,
+        opts.cost_alert,
+        None,
+        arch=arch,
     )
-
-    for i, chunk in enumerate(chunks):
-        s3.put_object(
-            Bucket=cfg.s3_bucket,
-            Key=_task_key(session_id, i, "task"),
-            Body=serialize_task(fn, chunk),
-        )
-
-    # Launch workers (reuse Session helper)
-    sess = Session(cfg, workers, cpu, memory_gb, backend, spot, None, None, None, arch=arch)
-    sess._launch_workers(ecs, s3, session_id, image_uri, len(chunks))
-
-    return session_id
+    return sess.submit(items, fn, image_uri)
 
 
 def attach(session_id: str, cfg: Config | None = None) -> DetachedSession:

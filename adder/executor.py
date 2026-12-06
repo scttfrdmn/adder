@@ -6,7 +6,7 @@ import concurrent.futures
 import threading
 from typing import Any, Callable, Iterable, Iterator, TypeVar
 
-from .config import Config, load as load_config
+from .config import Config, load as load_config, parse_memory_gb, resolve_options
 
 T = TypeVar("T")
 U = TypeVar("U")
@@ -25,19 +25,21 @@ class CloudExecutor(concurrent.futures.Executor):
 
     def __init__(
         self,
-        workers: int = 10,
-        cpu: int = 2,
-        memory: str = "4GB",
-        backend: str = "fargate",
-        spot: bool = False,
+        workers: int | None = None,
+        cpu: int | None = None,
+        memory: str | None = None,
+        backend: str | None = None,
+        spot: bool | None = None,
         max_cost: float | None = None,
         cost_alert: float | None = None,
         region: str | None = None,
         arch: str = "amd64",
     ) -> None:
+        # None: take the value from ~/.burst/config.json, else the default
+        # (10 workers, 2 vCPUs, 4 GB, fargate, no Spot).
         self._workers = workers
         self._cpu = cpu
-        self._memory_gb = _parse_memory_gb(memory)
+        self._memory = memory
         self._backend = backend
         self._spot = spot
         self._max_cost = max_cost
@@ -114,29 +116,46 @@ class CloudExecutor(concurrent.futures.Executor):
         items: list,
         fn: Callable,
         timeout: float | None = None,
-    ) -> list:
-        """Run a batch of items through the cloud workers."""
+        tolerant: bool = False,
+    ) -> Any:
+        """Run a batch of items through the cloud workers.
+
+        Empty input returns without reading the config or calling AWS.
+        """
         from .env import ensure_image
         from .session import Session
 
+        if not items:
+            return ([], []) if tolerant else []
+
         cfg = self._get_cfg()
         cfg.validate()
+        opts = resolve_options(
+            cfg,
+            workers=self._workers,
+            cpu=self._cpu,
+            memory=self._memory,
+            backend=self._backend,
+            spot=self._spot,
+            max_cost=self._max_cost,
+            cost_alert=self._cost_alert,
+        )
 
         image_uri = ensure_image(cfg, self._arch)
 
         sess = Session(
             cfg=cfg,
-            workers=self._workers,
-            cpu=self._cpu,
-            memory_gb=self._memory_gb,
-            backend=self._backend,
-            spot=self._spot,
-            max_cost=self._max_cost,
-            cost_alert=self._cost_alert,
+            workers=opts.workers,
+            cpu=opts.cpu,
+            memory_gb=opts.memory_gb,
+            backend=opts.backend,
+            spot=opts.spot,
+            max_cost=opts.max_cost,
+            cost_alert=opts.cost_alert,
             timeout=int(timeout) if timeout else None,
             arch=self._arch,
         )
-        return sess.run(items, fn, image_uri)
+        return sess.run(items, fn, image_uri, tolerant=tolerant)
 
     def shutdown(self, wait: bool = True, cancel_futures: bool = False) -> None:
         """Shut down the executor."""
@@ -144,13 +163,5 @@ class CloudExecutor(concurrent.futures.Executor):
             self._shutdown = True
 
 
-def _parse_memory_gb(memory: str) -> int:
-    """Parse memory string like '4GB' or '512MB' into GB (int)."""
-    memory = memory.strip().upper()
-    if memory.endswith("GB"):
-        return int(memory[:-2])
-    if memory.endswith("MB"):
-        mb = int(memory[:-2])
-        return max(1, mb // 1024)
-    # Assume GB if no unit
-    return int(memory)
+# Kept for callers of the old private name.
+_parse_memory_gb = parse_memory_gb

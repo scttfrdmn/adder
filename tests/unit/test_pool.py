@@ -7,12 +7,13 @@ from adder.pool import Pool
 
 
 def test_pool_defaults():
+    """Unset options stay None and are resolved from the config file at map time."""
     pool = Pool()
-    assert pool._workers == 10
-    assert pool._cpu == 2
-    assert pool._memory == "4GB"
-    assert pool._backend == "fargate"
-    assert pool._spot is False
+    assert pool._workers is None
+    assert pool._cpu is None
+    assert pool._memory is None
+    assert pool._backend is None
+    assert pool._spot is None
 
 
 def test_pool_custom_options():

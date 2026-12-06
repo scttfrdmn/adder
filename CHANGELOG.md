@@ -39,6 +39,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `spot=True` launches workers with the `FARGATE_SPOT` capacity provider. It passed
   `launchType="FARGATE_SPOT"`, which isn't a launch type, so ECS would reject every
   RunTask call (#27).
+- `map()`, `map_tolerant()`, `CloudExecutor`, `Pool` and the joblib backend take unset
+  options from `~/.burst/config.json` (`default_workers`, `default_cpu`,
+  `default_memory_gb`, `backend`, `spot`, `max_cost_per_job`, `cost_alert_threshold`),
+  then the built-in defaults; per-call values win. Non-positive `workers`, `cpu` or
+  memory raise `ValueError` before any AWS call (#31).
+- The session manifest has `env_hash` (`sha256:` + the image tag) and moves from
+  `initializing` to `running` after launch and to `complete` after collection, with
+  `cost_actual`, `tasks_complete`, `tasks_failed` and `elapsed_seconds`; `failed` if
+  the launch fails (#32).
+- After collection, including a partial failure, adder deletes the task objects and
+  deregisters the session's task definition. After a timeout both stay, so the
+  session can still be collected with `attach()`. `map_tolerant()` runs the same code
+  as `map()` instead of a copy (#28).
+- The Fargate vCPU quota comes from Service Quotas (on-demand, or Spot for `spot=True`),
+  falling back to `fargate_quota_vcpu` in the config. A quota that fits fewer workers
+  warns and uses fewer; one that fits none raises `BurstQuotaError` before anything is
+  written. It crashed with `ZeroDivisionError` (#33).
+- `map([])`, `CloudExecutor.map()` and `Pool.map()` on empty input return `[]` without
+  reading the config or calling AWS (#37).
 - The version is 0.2.0, matching the v0.2.0 tag and release: `pyproject.toml`,
   `adder.__version__` (`adder version`) and the manifests' `library_version` said
   0.1.0. The manifests now use `adder.__version__` (#38).

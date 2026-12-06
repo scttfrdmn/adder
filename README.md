@@ -71,15 +71,31 @@ adder.map(
     items,          # Iterable of inputs
     fn,             # Function to apply to each item
     workers=10,     # Number of parallel ECS workers
-    cpu=2,          # vCPUs per worker
+    cpu=2,          # Whole vCPUs per worker
     memory="4GB",   # Memory per worker
     backend="fargate",  # "fargate" or "ec2"
     spot=False,     # Use Fargate Spot (~70% cheaper, may be interrupted)
-    max_cost=None,  # Cancel if estimated cost exceeds this USD amount
-    cost_alert=None, # Warn if estimated cost exceeds this USD amount
+    max_cost=None,  # Refuse to start if the estimated cost per hour exceeds this USD amount
+    cost_alert=None, # Warn if the estimated cost per hour exceeds this USD amount
     timeout=None,   # Maximum seconds to wait
     region=None,    # AWS region (default: ~/.burst/config.json)
+    arch="amd64",   # Worker CPU architecture: "amd64" or "arm64" (Graviton)
 )
+```
+
+Options you leave out come from `~/.burst/config.json` (`default_workers`, `default_cpu`,
+`default_memory_gb`, `backend`, `spot`, `max_cost_per_job`, `cost_alert_threshold`), and
+otherwise default to the values shown. If the Fargate vCPU quota fits fewer workers than
+you ask for, adder warns and uses fewer; if it fits none, it raises `BurstQuotaError`.
+
+### `adder.map_tolerant()`
+
+Same options as `map()`, but returns `(results, errors)` instead of raising
+`BurstPartialError`: `results[i]` is `None` where item `i` failed, and `errors[i]` is
+`None` where it succeeded.
+
+```python
+results, errors = adder.map_tolerant(items, fn, workers=50)
 ```
 
 ### Detached sessions

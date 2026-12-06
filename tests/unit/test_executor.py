@@ -50,10 +50,11 @@ def test_executor_shutdown_idempotent():
 
 
 def test_executor_defaults():
+    """Unset options stay None and are resolved from the config file at run time."""
     exc = CloudExecutor()
-    assert exc._workers == 10
-    assert exc._cpu == 2
-    assert exc._memory_gb == 4
-    assert exc._backend == "fargate"
-    assert exc._spot is False
+    assert exc._workers is None
+    assert exc._cpu is None
+    assert exc._memory is None
+    assert exc._backend is None
+    assert exc._spot is None
     assert exc._max_cost is None
