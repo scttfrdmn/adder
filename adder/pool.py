@@ -1,4 +1,4 @@
-"""Pool — reusable cluster that amortizes worker startup across multiple map calls."""
+"""Pool: options, config and worker image shared by several map calls."""
 
 from __future__ import annotations
 

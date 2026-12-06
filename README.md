@@ -71,7 +71,7 @@ adder.map(
     items,          # Iterable of inputs
     fn,             # Function to apply to each item
     workers=10,     # Number of parallel ECS workers
-    cpu=2,          # Whole vCPUs per worker
+    cpu=2,          # Whole vCPUs per worker: 1, 2, 4, 8 or 16
     memory="4GB",   # Memory per worker
     backend="fargate",  # "fargate" or "ec2"
     spot=False,     # Use Fargate Spot (~70% cheaper, may be interrupted)
@@ -128,7 +128,7 @@ deletes its S3 objects and deregisters its task definition.
 
 ### Pool
 
-Reuse the same worker cluster across multiple map operations:
+Share options across several map operations:
 
 ```python
 from adder import Pool
@@ -138,6 +138,10 @@ results1 = pool.map(items1, fn1)
 results2 = pool.map(items2, fn2)
 pool.shutdown()
 ```
+
+`Pool` takes `workers`, `cpu`, `memory`, `backend`, `spot`, `region` and `arch`. It reads
+the config and looks up the worker image once; each `pool.map()` still runs its own
+session with new ECS workers, as `adder.map()` does. Workers aren't kept between calls.
 
 ## Error handling
 

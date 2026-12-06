@@ -41,7 +41,8 @@ def map(
         items: Input items to process.
         fn: Function to apply to each item.
         workers: Number of parallel ECS workers (default 10).
-        cpu: Whole vCPUs per worker (default 2).
+        cpu: Whole vCPUs per worker: 1, 2, 4, 8 or 16 (default 2). Fractional
+            Fargate sizes (0.25, 0.5) are not supported.
         memory: Memory per worker (e.g. "4GB", "512MB"; default "4GB").
         backend: "fargate" (serverless) or "ec2" (default "fargate").
         spot: Use Fargate Spot for ~70% cost savings (with interruption risk).
@@ -49,7 +50,8 @@ def map(
         cost_alert: Print warning if the estimated hourly cost exceeds this USD amount.
         timeout: Maximum seconds to wait for completion.
         region: AWS region (defaults to ~/.burst/config.json value).
-        arch: CPU architecture for ECS task ("amd64" or "arm64").
+        arch: Worker CPU architecture, "amd64" or "arm64" (Graviton); the worker
+            image is built for it.
 
     Returns:
         List of results in the same order as items.

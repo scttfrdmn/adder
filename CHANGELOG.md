@@ -72,6 +72,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of a progress bar, a blank line precedes `✓ Completed`, and durations are
   formatted as aji does (`15.3s`, `2m 4.5s`). The lines are plain text on stderr, so
   long warnings are no longer wrapped to the terminal width (#35).
+- The README and docstrings match the source: `Pool` shares options, the config and the
+  worker image, not workers (each `pool.map()` starts new ECS workers); `cpu` is a whole
+  number of vCPUs; `arch`, `map_tolerant()` and `BurstQuotaError` are documented as they
+  behave (#36).
 - The version is 0.2.0, matching the v0.2.0 tag and release: `pyproject.toml`,
   `adder.__version__` (`adder version`) and the manifests' `library_version` said
   0.1.0. The manifests now use `adder.__version__` (#38).
