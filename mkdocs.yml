@@ -1,0 +1,36 @@
+site_name: adder
+site_description: Cloud bursting for Python, a parallel map that runs on ECS Fargate workers on AWS via burst-core
+site_url: https://burst-core.dev/adder/
+repo_url: https://github.com/scttfrdmn/adder
+repo_name: scttfrdmn/adder
+
+theme:
+  name: material
+  font:
+    text: Atkinson Hyperlegible
+    code: Atkinson Hyperlegible Mono
+  palette:
+    scheme: default
+    primary: indigo
+  features:
+    - content.code.copy
+    - navigation.sections
+
+nav:
+  - Home: index.md
+  - Installation: installation.md
+  - Quickstart: quickstart.md
+  - API reference: api.md
+  - Architecture: architecture.md
+
+markdown_extensions:
+  - pymdownx.highlight
+  - pymdownx.superfences
+  - pymdownx.tabbed:
+      alternate_style: true
+  - admonition
+  - tables
+  - attr_list
+  - md_in_html
+  - toc:
+      permalink: true
